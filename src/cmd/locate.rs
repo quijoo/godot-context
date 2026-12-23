@@ -1,0 +1,399 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{self, Write};
+
+use crate::cmd::{par_load_unique, range_col_width};
+use crate::input::{parse_locate_entry, parse_rg_json_stdin, read_stdin_entries};
+use crate::json::located_block_to_jsonl;
+use crate::model::{
+    Block, BlockKind, BlockTree, LocatedBlock, Match, ParsedFile, Range, format_line_span,
+};
+use crate::parser::parse_file;
+use crate::render::{ColorMode, Style, collect_tree_rows};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocateInputMode {
+    Default,
+    Rg,
+}
+
+pub struct LocateOptions {
+    pub specs: Vec<String>,
+    pub stdin: bool,
+    pub nul_delimited: bool,
+    pub input_mode: LocateInputMode,
+    pub json: bool,
+    pub color: ColorMode,
+}
+
+pub fn run(opts: LocateOptions) -> i32 {
+    if opts.specs.is_empty() && !opts.stdin && opts.input_mode == LocateInputMode::Default {
+        eprintln!("gdcontext: locate requires locations, --stdin, or --input rg");
+        return 2;
+    }
+
+    let mut had_error = false;
+    let mut ranges: Vec<Range> = Vec::new();
+
+    for spec in &opts.specs {
+        match parse_locate_entry(spec) {
+            Ok(r) => ranges.push(r),
+            Err(e) => {
+                eprintln!("gdcontext: {e}");
+                had_error = true;
+            }
+        }
+    }
+
+    match opts.input_mode {
+        LocateInputMode::Rg => match parse_rg_json_stdin() {
+            Ok(items) => {
+                for item in items {
+                    match item {
+                        Ok(r) => ranges.push(r),
+                        Err(e) => {
+                            eprintln!("gdcontext: {e}");
+                            had_error = true;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("gdcontext: {e}");
+                return 2;
+            }
+        },
+        LocateInputMode::Default if opts.stdin => match read_stdin_entries(opts.nul_delimited) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry.and_then(|s| parse_locate_entry(&s)) {
+                        Ok(r) => ranges.push(r),
+                        Err(e) => {
+                            eprintln!("gdcontext: {e}");
+                            had_error = true;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("gdcontext: {e}");
+                return 2;
+            }
+        },
+        LocateInputMode::Default => {}
+    }
+
+    if ranges.is_empty() {
+        return if had_error { 1 } else { 0 };
+    }
+
+    let mut file_order: Vec<String> = Vec::new();
+    let mut ranges_by_file: HashMap<String, Vec<Range>> = HashMap::new();
+    for r in ranges {
+        if !ranges_by_file.contains_key(&r.file) {
+            file_order.push(r.file.clone());
+        }
+        ranges_by_file.entry(r.file.clone()).or_default().push(r);
+    }
+
+    let parsed_map = par_load_unique(file_order.iter().map(String::as_str), parse_file);
+
+    let style = Style::resolve(opts.color);
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    let mut printed_any_file = false;
+
+    for file in &file_order {
+        let parsed = match parsed_map.get(file) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                eprintln!("gdcontext: {file}: {e}");
+                had_error = true;
+                continue;
+            }
+            None => unreachable!(),
+        };
+
+        let (located_file, file_had_err) = locate_in_file(parsed, &ranges_by_file[file]);
+        if file_had_err {
+            had_error = true;
+        }
+        if located_file.is_empty() {
+            continue;
+        }
+
+        if opts.json {
+            for lb in located_file.to_located_blocks(parsed) {
+                if writeln!(out, "{}", located_block_to_jsonl(&lb)).is_err() {
+                    return 1;
+                }
+            }
+        } else {
+            if printed_any_file && writeln!(out).is_err() {
+                return 1;
+            }
+            printed_any_file = true;
+            if write_locate_text(&mut out, style, parsed, &located_file).is_err() {
+                return 1;
+            }
+        }
+    }
+
+    let _ = out.flush();
+    if had_error { 1 } else { 0 }
+}
+
+struct FileLocateResult {
+    structured_hits: BTreeMap<usize, Vec<Match>>,
+    fallback_hits: BTreeMap<(usize, usize), Vec<Match>>,
+}
+
+impl FileLocateResult {
+    fn is_empty(&self) -> bool {
+        self.structured_hits.is_empty() && self.fallback_hits.is_empty()
+    }
+
+    fn to_located_blocks(&self, parsed: &ParsedFile) -> Vec<LocatedBlock> {
+        let mut items: Vec<LocatedBlock> = self
+            .structured_hits
+            .iter()
+            .map(|(&idx, matches)| LocatedBlock {
+                block: parsed.blocks[idx].clone(),
+                matches: matches.clone(),
+            })
+            .chain(
+                self.fallback_hits
+                    .iter()
+                    .map(|(&(start_line, end_line), matches)| LocatedBlock {
+                        block: Block {
+                            range: Range {
+                                file: parsed.file.clone(),
+                                start_line,
+                                end_line,
+                            },
+                            kind: BlockKind::Text,
+                            name: None,
+                            signature: "text".to_string(),
+                            scope: Vec::new(),
+                        },
+                        matches: matches.clone(),
+                    }),
+            )
+            .collect();
+        items.sort_by_key(|lb| (lb.block.range.start_line, lb.block.range.end_line));
+        items
+    }
+}
+
+fn locate_in_file(parsed: &ParsedFile, ranges: &[Range]) -> (FileLocateResult, bool) {
+    let mut structured_hits: BTreeMap<usize, Vec<Match>> = BTreeMap::new();
+    let mut fallback_hits: BTreeMap<(usize, usize), Vec<Match>> = BTreeMap::new();
+    let mut had_error = false;
+
+    for r in ranges {
+        if parsed.total_lines == 0 || r.start_line == 0 || r.end_line > parsed.total_lines {
+            eprintln!(
+                "gdcontext: {}: line range out of bounds (file has {} lines)",
+                r.format_file_range(),
+                parsed.total_lines
+            );
+            had_error = true;
+            continue;
+        }
+
+        let mut cursor = r.start_line;
+        for (idx, block) in parsed.blocks.iter().enumerate() {
+            if block.range.end_line < r.start_line {
+                continue;
+            }
+            if block.range.start_line > r.end_line {
+                break;
+            }
+
+            if cursor < block.range.start_line {
+                let gap_end = block.range.start_line - 1;
+                fallback_hits
+                    .entry((cursor, gap_end))
+                    .or_default()
+                    .push(Match {
+                        start_line: cursor,
+                        end_line: gap_end,
+                    });
+            }
+
+            structured_hits.entry(idx).or_default().push(Match {
+                start_line: r.start_line.max(block.range.start_line),
+                end_line: r.end_line.min(block.range.end_line),
+            });
+
+            cursor = block.range.end_line + 1;
+        }
+
+        if cursor <= r.end_line {
+            fallback_hits
+                .entry((cursor, r.end_line))
+                .or_default()
+                .push(Match {
+                    start_line: cursor,
+                    end_line: r.end_line,
+                });
+        }
+    }
+
+    for matches in structured_hits
+        .values_mut()
+        .chain(fallback_hits.values_mut())
+    {
+        normalize_matches(matches);
+    }
+
+    (
+        FileLocateResult {
+            structured_hits,
+            fallback_hits,
+        },
+        had_error,
+    )
+}
+
+fn normalize_matches(matches: &mut Vec<Match>) {
+    if matches.len() <= 1 {
+        return;
+    }
+    matches.sort();
+    let mut merged: Vec<Match> = Vec::with_capacity(matches.len());
+    for m in matches.drain(..) {
+        if let Some(last) = merged.last_mut()
+            && m.start_line <= last.end_line
+        {
+            if m.end_line > last.end_line {
+                last.end_line = m.end_line;
+            }
+        } else {
+            merged.push(m);
+        }
+    }
+    *matches = merged;
+}
+
+fn format_matches(matches: &[Match]) -> String {
+    matches
+        .iter()
+        .map(|m| m.format_span())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn write_locate_text<W: Write>(
+    out: &mut W,
+    style: Style,
+    parsed: &ParsedFile,
+    result: &FileLocateResult,
+) -> io::Result<()> {
+    style.write_file_header(out, &parsed.file)?;
+
+    if let Some(ref tree) = parsed.tree {
+        return write_locate_tree_text(out, style, parsed, tree, result);
+    }
+
+    let items = result.to_located_blocks(parsed);
+    let width = range_col_width(items.iter().map(|lb| lb.block.range.format_lines().len()));
+
+    for lb in &items {
+        let range_str = lb.block.range.format_lines();
+        let m_str = format_matches(&lb.matches);
+        style.write_block_row(
+            out,
+            Some(&range_str),
+            width,
+            "",
+            &lb.block.signature,
+            Some(&m_str),
+        )?;
+    }
+
+    Ok(())
+}
+
+fn write_locate_tree_text<W: Write>(
+    out: &mut W,
+    style: Style,
+    parsed: &ParsedFile,
+    tree: &BlockTree,
+    result: &FileLocateResult,
+) -> io::Result<()> {
+    let mut visible: HashSet<usize> = HashSet::new();
+    for &idx in result.structured_hits.keys() {
+        let mut cur = Some(idx);
+        while let Some(node_idx) = cur {
+            if !visible.insert(node_idx) {
+                break;
+            }
+            cur = tree.parent[node_idx];
+        }
+    }
+
+    let width = range_col_width(
+        result
+            .structured_hits
+            .keys()
+            .map(|&idx| parsed.blocks[idx].range.format_lines().len())
+            .chain(
+                result
+                    .fallback_hits
+                    .keys()
+                    .map(|&(s, e)| format_line_span(s, e).len()),
+            ),
+    );
+
+    let tree_rows = collect_tree_rows(tree, Some(&visible));
+    let fallback_list: Vec<(usize, usize)> = result.fallback_hits.keys().copied().collect();
+    let mut fb_idx = 0usize;
+
+    let flush_fallbacks =
+        |out: &mut W, fb_idx: &mut usize, before_line: Option<usize>| -> io::Result<()> {
+            while *fb_idx < fallback_list.len()
+                && before_line.is_none_or(|limit| fallback_list[*fb_idx].0 < limit)
+            {
+                let (s, e) = fallback_list[*fb_idx];
+                let range_str = format_line_span(s, e);
+                let m_str = format_matches(&result.fallback_hits[&(s, e)]);
+                style.write_block_row(out, Some(&range_str), width, "", "text", Some(&m_str))?;
+                *fb_idx += 1;
+            }
+            Ok(())
+        };
+
+    for (pos, &(node_idx, ref tree_prefix)) in tree_rows.iter().enumerate() {
+        let node_start = tree_rows[pos..]
+            .iter()
+            .find_map(|&(idx, _)| parsed.blocks.get(idx).map(|b| b.range.start_line));
+        if let Some(start) = node_start {
+            flush_fallbacks(out, &mut fb_idx, Some(start))?;
+        }
+
+        if let Some(block) = parsed.blocks.get(node_idx) {
+            if let Some(matches) = result.structured_hits.get(&node_idx) {
+                let range_str = block.range.format_lines();
+                let m_str = format_matches(matches);
+                style.write_block_row(
+                    out,
+                    Some(&range_str),
+                    width,
+                    tree_prefix,
+                    &block.signature,
+                    Some(&m_str),
+                )?;
+            } else {
+                let ancestor_label = match block.kind {
+                    BlockKind::InnerClass => block.signature.as_str(),
+                    _ => block.name.as_deref().unwrap_or(&block.signature),
+                };
+                style.write_block_row(out, None, width, tree_prefix, ancestor_label, None)?;
+            }
+        } else if let Some(label) = tree.virtual_label(node_idx, parsed.blocks.len()) {
+            style.write_block_row(out, None, width, tree_prefix, label, None)?;
+        }
+    }
+
+    flush_fallbacks(out, &mut fb_idx, None)
+}
