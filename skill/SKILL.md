@@ -6,9 +6,10 @@ description: >-
   hits to enclosing functions or nodes, or batch-read bounded line spans with
   fd/rg/jq without loading whole files.
 compatibility: >-
-  Uses bundled scripts/gdcontext (or scripts/gdcontext.exe on Windows). Rebuild
-  for another OS with scripts/install-skill.sh or scripts/install-skill.ps1
-  (requires Rust cargo).
+  Uses bundled scripts/gdcontext (or scripts/gdcontext.exe on Windows). Install
+  prebuilt bundles (Linux x86_64, macOS arm64, Windows x86_64) via
+  scripts/install-skill.sh or scripts/install-skill.ps1, or pass --from-source
+  to build locally with Rust cargo.
 ---
 
 # gdcontext

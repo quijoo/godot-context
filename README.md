@@ -12,85 +12,41 @@
 [![Dependencies](https://img.shields.io/badge/dependencies-0%20crates-2EA043?style=flat-square)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-orange?style=flat-square)](LICENSE)
 
-[Features](#features) •
-[Installation](#installation) •
-[Quick Start](#quick-start) •
-[Commands](#commands) •
-[Development](#development) •
-[License](#license)
-
 </div>
 
 ---
 
-## Overview
-
-`gdcontext` treats Godot files (`.gd`, `.tscn`, `.tres`) and plain text files as **flat, non-overlapping semantic blocks** — without a daemon, index, or LSP.
-
-Built in pure Rust with **zero external crate dependencies**, it pairs cleanly with standard CLI tools (`fd`, `rg`, `jq`) so AI agents and developers can explore large Godot codebases without flooding context windows.
-
-## Features
-
-- **Godot-native parsing** — Understands GDScript functions, inner classes, signals, `.tscn` scene trees, `ExtResource` paths, and `.tres` resources.
-- **`res://` path support** — Pass Godot `res://...` paths (including stack trace line/column numbers) directly inside any project containing `project.godot`.
-- **Context-safe batch reading** — Hard `--max-block-lines`, `--max-block-bytes`, and `--max-total-bytes` budgets automatically fold oversized blocks.
-- **UNIX-composable** — Compact text output for humans/LLMs, structured JSONL (`--json`) for `jq` pipelines, and NUL-safe `--stdin -0` / `rg --json` ingestion.
-- **Zero dependencies & instant startup** — Compiles completely offline with only the Rust standard library.
+Stateless, zero-dependency Rust CLI that parses `.gd`, `.tscn`, `.tres`, and plain text into flat semantic blocks (supporting `res://` paths, `rg --json`, `jq` pipelines, and strict line/byte folding budgets) — no daemon, index, or LSP required.
 
 ## Installation
 
-### Prerequisites
-
-- [Rust toolchain](https://rustup.rs) (`cargo`, Rust edition 2024)
-
-### 1. Install CLI
-
-```bash
-git clone git@github.com:quijoo/godot-context.git
-cd godot-context
-cargo install --path . --offline --force
-```
-
-Or via `make`:
-
-```bash
-make install
-```
-
-### 2. Install as an Agent Skill
-
-Compile a native binary and install the self-contained Agent Skill into `<project>/.agents/skills/gdcontext` (auto-detects `.agents` or `.agent`):
+Install the prebuilt binary and Agent Skill (`linux-x86_64`, `macos-arm64`, `windows-x86_64`) into `<project>/.agent/skills/gdcontext` — no Rust toolchain required:
 
 **Linux / macOS:**
 
 ```bash
-./scripts/install-skill.sh /path/to/your-godot-project
-# or
-make install-skill PROJECT=/path/to/your-godot-project
+curl -fsSL https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/install-skill.sh | bash -s -- /path/to/your-godot-project
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-.\scripts\install-skill.ps1 C:\path\to\your-godot-project
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/install-skill.ps1))) C:\path\to\your-godot-project
 ```
 
-> [!TIP]
-> Pass `--agent-dir <dir>` (or `-AgentDir <dir>` on Windows) to install into a custom agent configuration directory.
+Options: `--version <tag>` (pin a release), `--agent-dir <dir>` (default `.agent`), `--from-source` (build locally with `cargo`). To install the CLI globally from source: `cargo install --path . --offline --force`.
 
 ## Quick Start
 
 ```bash
-# 1. Inspect the structure of a directory (NUL-safe)
+# Outline a directory (NUL-safe)
 fd -e gd -e tscn -e tres -0 . src/ | gdcontext outline --stdin -0
 
-# 2. Search with ripgrep and map hits to enclosing functions or scene nodes
+# Map ripgrep hits or Godot stack traces to enclosing functions / scene nodes
 rg --json -g '*.gd' -g '*.tscn' 'receive_hit' src/ | gdcontext locate --input rg
-
-# 3. Map Godot error logs / stack traces directly
 gdcontext locate res://scripts/combat.gd:45:12 res://scripts/enemy.gd:88
 
-# 4. Search -> filter -> bounded batch read
+# Search -> filter -> bounded batch read
 rg --json 'Health' src/ |
   gdcontext locate --input rg --json |
   jq -c 'select(.block.kind == "function" or .block.kind == "node")' |
@@ -101,20 +57,20 @@ rg --json 'Health' src/ |
 
 | Command | Input | Output | Purpose |
 | :--- | :--- | :--- | :--- |
-| `outline` | File paths (args or `--stdin [-0]`) | Text / JSONL | Signatures, line ranges, `.tscn` scene trees, inner-class trees, `ExtResource` paths |
-| `locate` | `file:line[:col]`, `file:start-end`, JSONL, or `rg --json` (`--input rg`) | Text / JSONL | Map hits to enclosing semantic blocks and deduplicate hits per block |
-| `read` | `file`, `file:line`, `file:start-end`, or piped JSONL (`--stdin`) | Verbatim text | Batch-read exact source spans with strict line/byte folding caps |
+| `outline` | File paths or `--stdin [-0]` | Text / JSONL | Signatures, line ranges, `.tscn` scene trees, inner-class trees, `ExtResource` paths |
+| `locate` | `file:line[:col]`, `file:start-end`, JSONL, or `rg --json` | Text / JSONL | Map hits to enclosing semantic blocks (deduplicated) |
+| `read` | `file[:range]` or piped JSONL (`--stdin`) | Verbatim text | Batch-read exact spans with hard line/byte folding caps |
 
-For complete CLI flags, JSONL schemas, and parser details, see [skill/references/cli-reference.md](skill/references/cli-reference.md).
+Full flags and JSONL schemas: [skill/references/cli-reference.md](skill/references/cli-reference.md).
 
 ## Development
 
 ```bash
-make test   # Run unit and integration tests (cargo test)
-make check  # Lint with clippy (cargo clippy --all-targets)
-make skill  # Package standalone Agent Skill into dist/gdcontext
+make test   # cargo test
+make check  # cargo clippy --all-targets
+make skill  # package local Agent Skill into dist/gdcontext
 ```
 
 ## License
 
-Licensed under the [**MIT + NO CLAUDE License (MITNC-1.0)**](LICENSE) (`LicenseRef-MITNC-1.0`).
+[**MIT + NO CLAUDE License (MITNC-1.0)**](LICENSE) (`LicenseRef-MITNC-1.0`).
