@@ -20,7 +20,7 @@ Stateless, zero-dependency Rust CLI that parses `.gd`, `.tscn`, `.tres`, and pla
 
 ## Installation
 
-Install the prebuilt binary and Agent Skill (`linux-x86_64`, `macos-arm64`, `windows-x86_64`) into `<project>/.agent/skills/gdcontext` — no Rust toolchain required:
+Install the prebuilt binary and Agent Skill (`linux-x86_64`, `macos-arm64`, `windows-x86_64`) into `<project>/.agents/skills/gdcontext` — no Rust toolchain required:
 
 **Linux / macOS:**
 
@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/i
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/install-skill.ps1))) C:\path\to\your-godot-project
 ```
 
-Options: `--version <tag>` (pin a release), `--agent-dir <dir>` (default `.agent`), `--from-source` (build locally with `cargo`). To install the CLI globally from source: `cargo install --path . --offline --force`.
+Options: `--version <tag>` (pin a release), `--agent-dir <dir>` (default `.agents`), `--from-source` (build locally with `cargo`). To install the CLI globally from source: `cargo install --path . --offline --force`.
 
 ## Quick Start
 

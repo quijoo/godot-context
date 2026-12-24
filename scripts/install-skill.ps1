@@ -3,7 +3,7 @@ param(
     [string]$ProjectDir,
 
     [Parameter(Mandatory = $false)]
-    [string]$AgentDir = ".agent",
+    [string]$AgentDir = ".agents",
 
     [Parameter(Mandatory = $false)]
     [string]$Version = "latest",

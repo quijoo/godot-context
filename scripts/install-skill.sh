@@ -3,7 +3,7 @@ set -euo pipefail
 
 DEFAULT_REPO="quijoo/godot-context"
 DEFAULT_VERSION="latest"
-DEFAULT_AGENT_DIR=".agent"
+DEFAULT_AGENT_DIR=".agents"
 
 usage() {
   cat <<EOF
