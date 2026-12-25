@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="gdcontext logo">
+  <!-- Background -->
+  <rect width="256" height="256" rx="56" fill="#1B232E"/>
+
+  <!-- Godot Blue Scope Brackets [ ] -->
+  <path d="M 70 46 H 44 A 12 12 0 0 0 32 58 V 198 A 12 12 0 0 0 44 210 H 70 V 192 H 50 V 64 H 70 Z" fill="#478CBF"/>
+  <path d="M 186 46 H 212 A 12 12 0 0 1 224 58 V 198 A 12 12 0 0 1 212 210 H 186 V 192 H 206 V 64 H 186 Z" fill="#478CBF"/>
+
+  <!-- Semantic Outline Blocks -->
+  <rect x="78" y="76" width="84" height="20" rx="10" fill="#8CC4E8"/>
+
+  <!-- Located Target Block (CLI Chevron + Highlighted Block) -->
+  <polyline points="82,115 96,128 82,141" fill="none" stroke="#F28C38" stroke-width="8" stroke-linecap="square" stroke-linejoin="miter"/>
+  <rect x="110" y="118" width="72" height="20" rx="10" fill="#F28C38"/>
+
+  <rect x="78" y="160" width="64" height="20" rx="10" fill="#8CC4E8"/>
+</svg>

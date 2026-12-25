@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/logo.png" width="112" height="112" alt="gdcontext logo" />
+<img src="./assets/Logo.svg" width="112" height="112" alt="gdcontext logo" />
 
 # gdcontext
 
