@@ -1,6 +1,6 @@
 [package]
 name = "gdcontext"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Block-level file reading CLI tool for AI agents (GDScript, TSCN, TRES, and plain text)"
 

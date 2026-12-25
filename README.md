@@ -6,7 +6,7 @@
 
 **Stateless, zero-dependency block-level context reader CLI & Agent Skill for Godot.**
 
-[![Version](https://img.shields.io/badge/version-0.5.0-478CBF?style=flat-square)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-0.6.0-478CBF?style=flat-square)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/rust-2024-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Godot](https://img.shields.io/badge/Godot-.gd%20%7C%20.tscn%20%7C%20.tres-478CBF?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org/)
 [![Dependencies](https://img.shields.io/badge/deps-0-2EA043?style=flat-square)](Cargo.toml)
