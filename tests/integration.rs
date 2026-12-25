@@ -219,9 +219,7 @@ fn test_outline_gd_tscn_tres_text_and_empty() {
 
 === enemy.tscn ===
   1       [gd_scene] format=3
-  3       [ext_resource] 1_abc (Script) -> res://enemy.gd
-  4       [ext_resource] 2_xyz (PackedScene) -> res://weapon.tscn
-  6-7     [sub_resource] RectangleShape2D (id=\"Rect_1\")
+  6-7     [sub_resource] 1 RectangleShape2D (folded)
   9-13    Enemy (CharacterBody2D) script=res://enemy.gd
   15-16   ├── Collision (CollisionShape2D)
   18      └── Pivot (Node2D)
@@ -232,8 +230,7 @@ fn test_outline_gd_tscn_tres_text_and_empty() {
 
 === sword.tres ===
   1       [gd_resource] type=\"Resource\" script_class=\"WeaponData\" format=3
-  3       [ext_resource] 1_def (Script) -> res://weapon_data.gd
-  5-6     [sub_resource] Curve (id=\"Curve_1\")
+  5-6     [sub_resource] 1 Curve (folded)
   8-10    [resource] script=res://weapon_data.gd
 
 === notes.txt ===
@@ -1117,8 +1114,6 @@ position = Vector2(300, 400)
     let expected_outline = "\
 === tutor_01.tscn ===
   1       [gd_scene] format=3
-  3       [ext_resource] 1_base (PackedScene) -> res://base_level.tscn
-  4       [ext_resource] 2_fruit (PackedScene) -> res://time_fruit.tscn
   6       Tutor01 (instance=res://base_level.tscn)
           └── World
   8-9         ├── TimeFruit (instance=res://time_fruit.tscn)
@@ -1275,4 +1270,143 @@ class Inner:
         big_text.contains("... (+5 more matched lines)"),
         "got:\n{big_text}"
     );
+}
+
+#[test]
+fn test_outline_tscn_dedup_and_sub_resource_folding() {
+    let dir = TempDir::new("outline_tscn_fold");
+    let tscn = "\
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type=\"Script\" path=\"res://shooter.gd\" id=\"1_sc\"]
+[ext_resource type=\"PackedScene\" path=\"res://bullet.tscn\" id=\"2_bul\"]
+[ext_resource type=\"Script\" path=\"res://ai_comp.gd\" id=\"3_ai\"]
+[ext_resource type=\"Texture2D\" path=\"res://sprite.png\" id=\"4_tex\"]
+[ext_resource type=\"AudioStream\" path=\"res://fire.wav\" id=\"5_sfx\"]
+
+[sub_resource type=\"CircleShape2D\" id=\"Circle_1\"]
+radius = 16.0
+
+[sub_resource type=\"Resource\" id=\"Res_ai\"]
+script = ExtResource(\"3_ai\")
+range = 200.0
+
+[sub_resource type=\"Animation\" id=\"Anim_1\"]
+length = 0.5
+
+[sub_resource type=\"CircleShape2D\" id=\"Circle_2\"]
+radius = 8.0
+
+[node name=\"Shooter\" type=\"CharacterBody2D\"]
+script = ExtResource(\"1_sc\")
+
+[node name=\"Muzzle\" parent=\".\" instance=ExtResource(\"2_bul\")]
+";
+    dir.write("shooter.tscn", tscn);
+
+    // Text mode:
+    // - 1_sc, 2_bul, 3_ai are inlined (by Shooter, Muzzle, Res_ai) -> omitted
+    // - 4_tex, 5_sfx are un-inlined (<= 8) -> kept verbatim
+    // - Circle_1, Anim_1, Circle_2 are pure-data sub_resources -> folded at first pure-data pos (line 9..20)
+    // - Res_ai is scripted sub_resource -> kept verbatim
+    let out = dir.run(&["outline", "shooter.tscn"], None);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
+    let expected = "\
+=== shooter.tscn ===
+  1       [gd_scene] format=3
+  6       [ext_resource] 4_tex (Texture2D) -> res://sprite.png
+  7       [ext_resource] 5_sfx (AudioStream) -> res://fire.wav
+  9-20    [sub_resource] 2 CircleShape2D, 1 Animation (folded)
+  12-14   [sub_resource] Resource (id=\"Res_ai\") script=res://ai_comp.gd
+  22-23   Shooter (CharacterBody2D) script=res://shooter.gd
+  25      └── Muzzle (instance=res://bullet.tscn)
+";
+    assert_eq!(stdout_str(&out), expected);
+
+    // JSON mode remains 100% lossless: 1 gd_scene + 5 ext_resource + 4 sub_resource + 2 node = 12 blocks
+    let out_json = dir.run(&["outline", "--json", "shooter.tscn"], None);
+    assert_eq!(out_json.status.code(), Some(0));
+    let json_text = stdout_str(&out_json);
+    assert_eq!(json_text.lines().count(), 12);
+    assert!(json_text.contains(r#""kind":"ext_resource","name":"1_sc""#));
+    assert!(json_text.contains(r#""kind":"ext_resource","name":"4_tex""#));
+    assert!(json_text.contains(r#""kind":"sub_resource","name":"Circle_1""#));
+    assert!(json_text.contains(r#""kind":"sub_resource","name":"Res_ai""#));
+    assert!(!json_text.contains("(folded)"));
+}
+
+#[test]
+fn test_outline_tres_ext_resource_threshold_and_folding() {
+    let dir = TempDir::new("outline_tres_fold");
+
+    // 1. Exactly 8 non-inlined ext_resources (+ 1 inlined script) -> NOT folded
+    let mut eight_tres = String::from("[gd_resource type=\"SpriteFrames\" format=3]\n\n");
+    eight_tres.push_str("[ext_resource type=\"Script\" path=\"res://frames.gd\" id=\"1_sc\"]\n");
+    for i in 1..=8 {
+        eight_tres.push_str(&format!(
+            "[ext_resource type=\"Texture2D\" path=\"res://f{i}.png\" id=\"{i}_t\"]\n"
+        ));
+    }
+    eight_tres.push_str("\n[resource]\nscript = ExtResource(\"1_sc\")\n");
+    dir.write("eight.tres", &eight_tres);
+
+    let out8 = dir.run(&["outline", "eight.tres"], None);
+    assert_eq!(out8.status.code(), Some(0), "stderr: {}", stderr_str(&out8));
+    let text8 = stdout_str(&out8);
+    assert!(!text8.contains("(folded)"), "8 ext_resources should not fold:\n{text8}");
+    assert!(
+        !text8.contains("[ext_resource] 1_sc"),
+        "inlined script should be deduped:\n{text8}"
+    );
+    assert!(text8.contains("[ext_resource] 1_t (Texture2D) -> res://f1.png"));
+    assert!(text8.contains("[ext_resource] 8_t (Texture2D) -> res://f8.png"));
+
+    // 2. 10 non-inlined ext_resources (mixed types) + 1 inlined script + 3 pure-data sub_resources -> BOTH folded
+    let mut big_tres = String::from("[gd_resource type=\"SpriteFrames\" format=3]\n\n");
+    big_tres.push_str("[ext_resource type=\"Script\" path=\"res://frames.gd\" id=\"0_sc\"]\n");
+    for i in 1..=6 {
+        big_tres.push_str(&format!(
+            "[ext_resource type=\"Texture2D\" path=\"res://tex{i}.png\" id=\"t{i}\"]\n"
+        ));
+    }
+    for i in 1..=2 {
+        big_tres.push_str(&format!(
+            "[ext_resource type=\"Shader\" path=\"res://sh{i}.gdshader\" id=\"s{i}\"]\n"
+        ));
+    }
+    for i in 1..=2 {
+        big_tres.push_str(&format!(
+            "[ext_resource type=\"AudioStream\" path=\"res://au{i}.wav\" id=\"a{i}\"]\n"
+        ));
+    }
+    big_tres.push_str("\n[sub_resource type=\"AtlasTexture\" id=\"Atlas_1\"]\n");
+    big_tres.push_str("[sub_resource type=\"AtlasTexture\" id=\"Atlas_2\"]\n");
+    big_tres.push_str("[sub_resource type=\"Curve\" id=\"Curve_1\"]\n");
+    big_tres.push_str("\n[resource]\nscript = ExtResource(\"0_sc\")\n");
+    dir.write("big.tres", &big_tres);
+
+    let out_big = dir.run(&["outline", "big.tres"], None);
+    assert_eq!(out_big.status.code(), Some(0), "stderr: {}", stderr_str(&out_big));
+    // Line 1: [gd_resource]
+    // Line 3: 0_sc (deduped)
+    // Lines 4-13: 6 Texture2D, 2 AudioStream, 2 Shader (sorted desc count then alpha)
+    // Lines 15-17: 2 AtlasTexture, 1 Curve
+    // Lines 19-20: [resource]
+    let expected_big = "\
+=== big.tres ===
+  1       [gd_resource] type=\"SpriteFrames\" format=3
+  4-13    [ext_resource] 6 Texture2D, 2 AudioStream, 2 Shader (folded)
+  15-17   [sub_resource] 2 AtlasTexture, 1 Curve (folded)
+  19-20   [resource] script=res://frames.gd
+";
+    assert_eq!(stdout_str(&out_big), expected_big);
+
+    // 3. JSON mode on big.tres remains 100% lossless: 1 + 11 + 3 + 1 = 16 blocks
+    let out_big_json = dir.run(&["outline", "--json", "big.tres"], None);
+    assert_eq!(out_big_json.status.code(), Some(0));
+    let big_json = stdout_str(&out_big_json);
+    assert_eq!(big_json.lines().count(), 16);
+    assert!(big_json.contains(r#""kind":"ext_resource","name":"0_sc""#));
+    assert!(big_json.contains(r#""kind":"sub_resource","name":"Atlas_1""#));
+    assert!(!big_json.contains("(folded)"));
 }

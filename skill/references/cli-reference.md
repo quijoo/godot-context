@@ -7,7 +7,8 @@ All commands resolve `res://...` via the nearest ancestor `project.godot` (norma
 ### `gdcontext outline [OPTIONS] [FILE]...`
 List structural block signatures and 1-based inclusive line ranges (no bodies).
 
-- `--json`: Emit flat `Block` JSONL (no tree nesting).
+- **Text-mode folding (`.tscn`/`.tres`)**: Omits `ext_resource` blocks already inlined via `script=`/`instance=`, folds remaining `ext_resource` blocks when `> 8` remain, keeps scripted `sub_resource` blocks verbatim, and folds pure-data `sub_resource` blocks into a single `<start>-<end>  [sub_resource] <count> <Type>, ... (folded)` summary line.
+- `--json`: Emit lossless flat `Block` JSONL (no tree nesting or folding).
 
 ### `gdcontext locate [OPTIONS] [LOCATION]...`
 Map positions/ranges to enclosing blocks with preview (deduplicated).

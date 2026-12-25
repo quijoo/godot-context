@@ -22,7 +22,8 @@ Install the prebuilt binary and Agent Skill (`linux-x86_64`, `macos-arm64`, `win
 
 ```bash
 # Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/install-skill.sh | bash -s -- /path/to/godot-project
+curl -fsSL https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/install-skill.sh \
+  | bash -s -- /path/to/godot-project
 ```
 
 ```powershell
@@ -63,10 +64,10 @@ See [CLI Reference](skill/references/cli-reference.md) for all flags and JSONL s
 
 | Model | Total Tokens | Turns | Time |
 | :--- | :---: | :---: | :---: |
-| **Gemini Neon (Medium)** | 604.1k → **471.6k** (**-22%**) | 31 → **24** (**-23%**) | 316s → **261s** (**-17%**) |
-| **Gemini Helium (Medium)** | 673.0k → **602.7k** (**-10%**) | 38 → **32** (**-16%**) | 269s → **265s** (**-2%**) |
+| **Gemini Neon (Medium)** | 561.3k → **437.2k** (**-22%**) | 29 → **22** (**-24%**) | 267s → **232s** (**-13%**) |
+| **Gemini Helium (Medium)** | 776.7k → **467.0k** (**-40%**) | 42 → **25** (**-40%**) | 235s → **161s** (**-31%**) |
 
-Overall: **-16% tokens**, **-19% turns**, **-10% time**.
+Overall: **-32% tokens**, **-34% turns**, **-22% time**.
 
 ## Development
 
