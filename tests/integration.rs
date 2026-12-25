@@ -38,11 +38,18 @@ impl TempDir {
     }
 
     fn run(&self, args: &[&str], stdin_bytes: Option<&[u8]>) -> Output {
+        self.run_with_env(args, stdin_bytes, &[])
+    }
+
+    fn run_with_env(&self, args: &[&str], stdin_bytes: Option<&[u8]>, envs: &[(&str, &str)]) -> Output {
         let mut cmd = Command::new(bin());
         cmd.current_dir(&self.path)
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
         if stdin_bytes.is_some() {
             cmd.stdin(Stdio::piped());
         } else {
@@ -370,19 +377,20 @@ fn test_locate_cross_block_and_uncovered_lines() {
 }
 
 #[test]
-fn test_read_span_raw_output_and_max_block_lines_folding() {
+fn test_read_span_raw_output_and_max_bytes_folding() {
     let dir = TempDir::new("read_folded");
     dir.write("enemy.gd", SAMPLE_GD);
     dir.write("enemy.tscn", SAMPLE_TSCN);
 
-    // attack() is lines 35-41 (7 lines), Enemy node is lines 9-13 (5 lines)
+    // enemy.tscn:9-13 is 5 lines (152 bytes -> folded at 120),
+    // enemy.gd:35-41 is 7 lines (116 bytes -> kept), enemy.gd:6 is 1 line (26 bytes -> kept)
     let out = dir.run(
         &[
             "read",
-            "--max-block-lines",
-            "5",
-            "enemy.gd:35-41",
+            "--max-bytes",
+            "120",
             "enemy.tscn:9-13",
+            "enemy.gd:35-41",
             "enemy.gd:6",
         ],
         None,
@@ -391,14 +399,16 @@ fn test_read_span_raw_output_and_max_block_lines_folding() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
 
     let expected = "\
-[folded] enemy.gd:35-41 (7 lines, max_block_lines=5)
+[folded] enemy.tscn:9-13 (5 lines, 152 bytes, max_bytes=120)
 
-=== enemy.tscn:9-13 (5 lines) ===
-[node name=\"Enemy\" type=\"CharacterBody2D\"]
-script = ExtResource(\"1_abc\")
-note = \"multi-line
-[node name=\\\"FakeNode\\\" type=\\\"Node\\\"]
-still inside string\"
+=== enemy.gd:35-41 (7 lines) ===
+@rpc(\"any_peer\")
+func attack(
+\ttarget: Node,
+\tdamage: int = 10,
+) -> bool:
+\ttarget.receive_hit(damage)
+\treturn true
 
 === enemy.gd:6 (1 line) ===
 signal died(killer: Node)
@@ -407,15 +417,24 @@ signal died(killer: Node)
 }
 
 #[test]
-fn test_read_rejects_json_and_max_lines() {
+fn test_rejects_removed_and_unknown_flags() {
     let dir = TempDir::new("read_reject");
     dir.write("a.txt", "hello\n");
 
-    let out_json = dir.run(&["read", "--json", "a.txt"], None);
-    assert_eq!(out_json.status.code(), Some(2));
-
-    let out_max_lines = dir.run(&["read", "--max-lines", "10", "a.txt"], None);
-    assert_eq!(out_max_lines.status.code(), Some(2));
+    for args in [
+        &["read", "--json", "a.txt"][..],
+        &["read", "--max-lines", "10", "a.txt"][..],
+        &["read", "--max-block-lines", "10", "a.txt"][..],
+        &["read", "--max-block-bytes", "10", "a.txt"][..],
+        &["read", "--max-total-bytes", "10", "a.txt"][..],
+        &["read", "--stdin", "a.txt"][..],
+        &["outline", "--stdin", "-0"][..],
+        &["outline", "--color", "always", "a.txt"][..],
+        &["locate", "--input", "rg"][..],
+    ] {
+        let out = dir.run(args, None);
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}");
+    }
 }
 
 #[test]
@@ -436,8 +455,8 @@ fn test_full_pipeline_rg_json_to_locate_to_read() {
         .expect("run rg");
     assert!(rg_out.status.success());
 
-    // Step 2: pipe into `gdcontext locate --input rg --json`
-    let locate_out = dir.run(&["locate", "--input", "rg", "--json"], Some(&rg_out.stdout));
+    // Step 2: pipe directly into `gdcontext locate --json` (auto-detects stdin + rg --json)
+    let locate_out = dir.run(&["locate", "--json"], Some(&rg_out.stdout));
     assert_eq!(
         locate_out.status.code(),
         Some(0),
@@ -446,11 +465,8 @@ fn test_full_pipeline_rg_json_to_locate_to_read() {
     );
     assert!(stdout_str(&locate_out).contains("\"name\":\"attack\""));
 
-    // Step 3: pipe into `gdcontext read --stdin --max-block-lines 20`
-    let read_out = dir.run(
-        &["read", "--stdin", "--max-block-lines", "20"],
-        Some(&locate_out.stdout),
-    );
+    // Step 3: pipe directly into `gdcontext read --max-bytes 4096`
+    let read_out = dir.run(&["read", "--max-bytes", "4096"], Some(&locate_out.stdout));
     assert_eq!(
         read_out.status.code(),
         Some(0),
@@ -470,7 +486,7 @@ fn test_full_pipeline_rg_json_to_locate_to_read() {
         .output()
         .expect("run rg -U");
     assert!(rg_ml.status.success());
-    let locate_ml = dir.run(&["locate", "--input", "rg"], Some(&rg_ml.stdout));
+    let locate_ml = dir.run(&["locate"], Some(&rg_ml.stdout));
     assert_eq!(locate_ml.status.code(), Some(0));
     assert!(stdout_str(&locate_ml).contains("[matches: 37-38]"));
 }
@@ -480,16 +496,16 @@ fn test_stdin_nul_delimited_and_partial_error_tolerance() {
     let dir = TempDir::new("nul_and_errors");
     dir.write("enemy.gd", SAMPLE_GD);
 
-    // Pass one missing file and one valid file via -0 stdin
+    // Pass one missing file and one valid file via NUL-delimited stdin (auto-detected)
     let stdin_data = b"missing.gd\0enemy.gd\0";
-    let out = dir.run(&["outline", "--stdin", "-0"], Some(stdin_data));
+    let out = dir.run(&["outline"], Some(stdin_data));
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr_str(&out).contains("gdcontext: missing.gd:"));
     assert!(stdout_str(&out).contains("=== enemy.gd ===\n  1-4"));
 
     // Non-UTF-8 path in ripgrep JSON stream must error explicitly, not silently mangle
     let bad_rg = br#"{"type":"match","data":{"path":{"bytes":"//8="},"lines":{"text":"hi\n"},"line_number":1,"submatches":[{"start":0,"end":2}]}}"#;
-    let out_bad = dir.run(&["locate", "--input", "rg"], Some(bad_rg));
+    let out_bad = dir.run(&["locate"], Some(bad_rg));
     assert_eq!(out_bad.status.code(), Some(1));
     assert!(stderr_str(&out_bad).contains("non-UTF-8 path"));
 
@@ -561,7 +577,7 @@ fn test_parallel_deterministic_order_and_fd_pipeline() {
         last_pos = pos;
     }
 
-    // Real fd -e gd -0 | gdcontext outline --stdin -0
+    // Real fd -e gd -0 | gdcontext outline --json (auto-detects NUL-delimited stdin)
     if Path::new("/usr/bin/fd").exists() {
         let fd_out = Command::new("fd")
             .current_dir(&dir.path)
@@ -569,10 +585,7 @@ fn test_parallel_deterministic_order_and_fd_pipeline() {
             .output()
             .expect("run fd");
         assert!(fd_out.status.success());
-        let out_fd = dir.run(
-            &["outline", "--stdin", "-0", "--json"],
-            Some(&fd_out.stdout),
-        );
+        let out_fd = dir.run(&["outline", "--json"], Some(&fd_out.stdout));
         assert_eq!(out_fd.status.code(), Some(0));
         // 12 files * 2 blocks each = 24 JSONL lines
         assert_eq!(stdout_str(&out_fd).lines().count(), 24);
@@ -585,22 +598,17 @@ fn test_color_modes_agent_vs_tty() {
     dir.write("enemy.gd", SAMPLE_GD);
     dir.write("enemy.tscn", SAMPLE_TSCN);
 
-    // 1. Default (auto) when piped / invoked by an Agent (non-TTY): NO ANSI escapes
+    // 1. Default when piped / invoked by an Agent (non-TTY): NO ANSI escapes
     let out_auto = dir.run(&["locate", "enemy.gd:40", "enemy.tscn:21"], None);
     assert_eq!(out_auto.status.code(), Some(0));
     assert!(!stdout_str(&out_auto).contains('\x1b'));
 
-    // 2. --color always on locate: highlights header (cyan), line range (yellow),
+    // 2. CLICOLOR_FORCE=1 on locate: highlights header (cyan), line range (yellow),
     //    tree connectors (dim), and matches (green)
-    let out_locate_color = dir.run(
-        &[
-            "locate",
-            "--color",
-            "always",
-            "enemy.gd:40",
-            "enemy.tscn:21",
-        ],
+    let out_locate_color = dir.run_with_env(
+        &["locate", "enemy.gd:40", "enemy.tscn:21"],
         None,
+        &[("CLICOLOR_FORCE", "1")],
     );
     assert_eq!(out_locate_color.status.code(), Some(0));
     let loc_s = stdout_str(&out_locate_color);
@@ -610,17 +618,16 @@ fn test_color_modes_agent_vs_tty() {
     assert!(loc_s.contains("\x1b[2m└── \x1b[0mPivot"));
     assert!(loc_s.contains("\x1b[33m20-21\x1b[0m"));
 
-    // 3. --color always on read: highlights header, range, and [folded], never raw code body
-    let out_read_color = dir.run(
+    // 3. CLICOLOR_FORCE=1 on read: highlights header, range, and [folded], never raw code body
+    let out_read_color = dir.run_with_env(
         &[
             "read",
-            "--color=always",
-            "--max-block-lines",
-            "5",
+            "--max-bytes=100",
             "enemy.gd:35-41",
             "enemy.gd:6",
         ],
         None,
+        &[("CLICOLOR_FORCE", "1")],
     );
     assert_eq!(out_read_color.status.code(), Some(0));
     let read_s = stdout_str(&out_read_color);
@@ -629,10 +636,20 @@ fn test_color_modes_agent_vs_tty() {
     );
     assert!(read_s.contains("\x1b[1;36m=== enemy.gd:\x1b[0m\x1b[33m6\x1b[0m\x1b[1;36m (1 line) ===\x1b[0m\nsignal died(killer: Node)\n"));
 
-    // 4. --json must NEVER emit ANSI codes even with --color always
-    let out_json_color = dir.run(
-        &["outline", "--json", "--color", "always", "enemy.gd"],
+    // 4. NO_COLOR takes precedence over CLICOLOR_FORCE
+    let out_no_color = dir.run_with_env(
+        &["locate", "enemy.gd:40"],
         None,
+        &[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")],
+    );
+    assert_eq!(out_no_color.status.code(), Some(0));
+    assert!(!stdout_str(&out_no_color).contains('\x1b'));
+
+    // 5. --json must NEVER emit ANSI codes even with CLICOLOR_FORCE=1
+    let out_json_color = dir.run_with_env(
+        &["outline", "--json", "enemy.gd"],
+        None,
+        &[("CLICOLOR_FORCE", "1")],
     );
     assert_eq!(out_json_color.status.code(), Some(0));
     assert!(!stdout_str(&out_json_color).contains('\x1b'));
@@ -769,11 +786,11 @@ fn test_f1_read_byte_budgets() {
     let content = format!("short_a = 1\n{long_line}short_b = 2\n");
     dir.write("big.tres", &content);
 
-    // --max-block-bytes folds the 1-line 500+ byte block while keeping short lines
+    // --max-bytes folds the 1-line 500+ byte block while keeping short lines
     let out = dir.run(
         &[
             "read",
-            "--max-block-bytes",
+            "--max-bytes",
             "100",
             "big.tres:1",
             "big.tres:2",
@@ -784,14 +801,14 @@ fn test_f1_read_byte_budgets() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
     let text = stdout_str(&out);
     assert!(text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
-    assert!(text.contains("[folded] big.tres:2 (1 line, 510 bytes, max_block_bytes=100)"));
+    assert!(text.contains("[folded] big.tres:2 (1 line, 510 bytes, max_bytes=100)"));
     assert!(text.contains("=== big.tres:3 (1 line) ===\nshort_b = 2\n"));
 
-    // --max-total-bytes strictly bounds ALL stdout bytes (headers + bodies + folded summary)
+    // --max-total strictly bounds ALL stdout bytes (headers + bodies + folded summary)
     let out_tot = dir.run(
         &[
             "read",
-            "--max-total-bytes",
+            "--max-total",
             "120",
             "big.tres:1",
             "big.tres:2",
@@ -807,15 +824,15 @@ fn test_f1_read_byte_budgets() {
     );
     assert!(tot_text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
     assert!(
-        tot_text.contains("[folded] big.tres:2 (1 line, 510 bytes, max_total_bytes=120)"),
+        tot_text.contains("[folded] big.tres:2 (1 line, 510 bytes, max_total=120)"),
         "got:\n{tot_text}"
     );
 
-    // --max-total-bytes collapses multiple remaining spans into a single summary line within budget
+    // --max-total collapses multiple remaining spans into a single summary line within budget
     let out_many = dir.run(
         &[
             "read",
-            "--max-total-bytes",
+            "--max-total",
             "110",
             "big.tres:1",
             "big.tres:3",
@@ -833,7 +850,7 @@ fn test_f1_read_byte_budgets() {
     );
     assert!(many_text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
     assert!(
-        many_text.contains("[folded] 3 remaining spans omitted (max_total_bytes=110)"),
+        many_text.contains("[folded] 3 remaining spans omitted (max_total=110)"),
         "got:\n{many_text}"
     );
     assert_eq!(many_text.matches("[folded]").count(), 1);
@@ -842,7 +859,7 @@ fn test_f1_read_byte_budgets() {
     let out_tiny = dir.run(
         &[
             "read",
-            "--max-total-bytes",
+            "--max-total",
             "20",
             "big.tres:1",
             "big.tres:2",
@@ -861,9 +878,9 @@ fn test_f1_read_byte_budgets() {
     let out_folded_budget = dir.run(
         &[
             "read",
-            "--max-block-bytes",
+            "--max-bytes",
             "10",
-            "--max-total-bytes",
+            "--max-total",
             "150",
             "big.tres:2",
             "big.tres:2",
@@ -880,8 +897,8 @@ fn test_f1_read_byte_budgets() {
         fb_text.len()
     );
     assert!(
-        fb_text.contains("remaining spans omitted (max_total_bytes=150)"),
-        "expected folded lines to be bounded by max_total_bytes, got:\n{fb_text}"
+        fb_text.contains("remaining spans omitted (max_total=150)"),
+        "expected folded lines to be bounded by max_total, got:\n{fb_text}"
     );
 }
 
@@ -1028,12 +1045,12 @@ script = ExtResource(\"1_hf\")
 fn test_c1_empty_stdin_and_c2_unclosed_bracket_resync() {
     let dir = TempDir::new("empty_stdin_and_resync");
 
-    // C1: empty --stdin returns 0 consistently across outline, locate, read
-    let out_o = dir.run(&["outline", "--stdin"], Some(b""));
+    // C1: empty piped stdin returns 0 consistently across outline, locate, read
+    let out_o = dir.run(&["outline"], Some(b""));
     assert_eq!(out_o.status.code(), Some(0));
-    let out_l = dir.run(&["locate", "--stdin"], Some(b""));
+    let out_l = dir.run(&["locate"], Some(b""));
     assert_eq!(out_l.status.code(), Some(0));
-    let out_r = dir.run(&["read", "--stdin"], Some(b""));
+    let out_r = dir.run(&["read"], Some(b""));
     assert_eq!(out_r.status.code(), Some(0));
 
     // C2: unclosed bracket in one function must not swallow subsequent top-level functions

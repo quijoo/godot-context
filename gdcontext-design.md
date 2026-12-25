@@ -1,6 +1,6 @@
 # gdcontext：面向 Agent 的块级文件阅读工具
 
-> 设计规范 v0.3
+> 设计规范 v0.5
 
 ## 1. 目标与定位
 
@@ -24,7 +24,7 @@ gdcontext 是一个面向 Agent 的通用 CLI 文件阅读工具。它以具有�
 
 ```bash
 gdcontext outline enemy.gd enemy.tscn
-fd -e gd -e tscn -0 | gdcontext outline --stdin -0
+fd -e gd -e tscn -0 | gdcontext outline
 ```
 
 非 JSON 默认输出示例：
@@ -57,11 +57,11 @@ fd -e gd -e tscn -0 | gdcontext outline --stdin -0
 
 ### 2.2 gdcontext locate
 
-将外部工具提供的文件位置或行号范围映射到具有阅读意义的结构块。默认接受 `file:line`、`file:line:col`、`file:start-end` 文本位置（及 `--stdin` JSONL），并通过 `--input rg` 消费 ripgrep `--json` 流。
+将外部工具提供的文件位置或行号范围映射到具有阅读意义的结构块。默认接受 `file:line`、`file:line:col`、`file:start-end` 文本位置、JSONL 记录以及 ripgrep `--json` 流（均自动识别；无位置参数时自动读取管道 stdin）。
 
 ```bash
 gdcontext locate combat.gd:45 projectile.gd:81 enemy.tscn:45
-rg --json 'receive_hit' | gdcontext locate --input rg
+rg --json 'receive_hit' | gdcontext locate
 ```
 
 非 JSON 默认输出示例：
@@ -96,11 +96,11 @@ rg --json 'receive_hit' | gdcontext locate --input rg
 
 ```bash
 gdcontext read enemy.gd:58-85 enemy.tscn:20-32
-gdcontext read --max-block-lines 120 enemy.gd:1-200
+gdcontext read --max-bytes 16384 --max-total 32768 enemy.gd:1-200
 ```
 
 - **Span 级原文输出**：不在正文每行前附加行号，仅在输出头部标注 `<file>:<range> (<N> lines)`，正文保持原始代码、空行与缩进，不改写、不总结、不截断。
-- **单块预算折叠**：支持可选参数 `--max-block-lines <N>`。仅当单个块的行数超过 `<N>` 时，不输出正文，折叠为单行 `[folded]` 标记，方便 Agent 在后续轮次按需分段读取。
+- **字节预算折叠**：支持可选参数 `--max-bytes <N>`（单块字节上限）与 `--max-total <N>`（累计 stdout 字节硬上限）。超出预算时折叠为单行 `[folded]` 标记，方便 Agent 在后续轮次按需分段读取。
 
 输出示例：
 
@@ -113,7 +113,7 @@ func resolve_hit(data: HitData) -> void:
 	health -= data.damage
 	receive_hit(data)
 
-[folded] enemy.tscn:120-850 (731 lines, max_block_lines=120)
+[folded] enemy.tscn:120-850 (731 lines, 24500 bytes, max_bytes=16384)
 ```
 
 ## 3. 统一数据协议
@@ -131,7 +131,7 @@ LocatedBlock { block, matches[] }
 
 - 协议层不携带 `depth`、`parent` 或文件版本哈希，所有块均为扁平、自包含的物理范围记录。
 - `outline --json` 与 `locate --json` 采用 JSON Lines（JSONL），每行一个独立记录，与具体文件格式无关。
-- `gdcontext read --stdin` 接受标准 `Range` 记录，并能自动从 `Block` 或 `LocatedBlock` 记录提取对应 `range`，也兼容纯文本范围列表。
+- `gdcontext read` 从管道 stdin 自动接受标准 `Range` 记录，并能自动从 `Block` 或 `LocatedBlock` 记录提取对应 `range`，也兼容纯文本范围列表。
 
 JSONL 示例：
 
@@ -152,12 +152,12 @@ JSONL 示例：
 
 ```bash
 # 文件发现 → 结构枚举
-fd -e gd -e tscn -0 | gdcontext outline --stdin -0
+fd -e gd -e tscn -0 | gdcontext outline
 
 # 文本搜索 → 结构定位 → 受控批量读取
 rg --json 'receive_hit' |
-  gdcontext locate --input rg --json |
-  gdcontext read --stdin --max-block-lines 120
+  gdcontext locate --json |
+  gdcontext read --max-bytes 16384 --max-total 32768
 
 # 手动批量读取
 gdcontext read combat.gd:36-52 projectile.gd:72-95
@@ -192,11 +192,11 @@ CLI
 
 ## 6. 通用执行约定
 
-- **批量输入：** 所有命令接受多目标；支持 `--stdin`，文件列表支持 `-0`（NUL 分隔）。
+- **批量输入：** 所有命令接受多目标；无位置参数且处于管道时自动读取 stdin，并自动识别 NUL 与换行分隔。
 - **并行执行：** 按文件并行处理；同一次调用中重复使用已解析的文件结构，输出顺序保持确定。
 - **去重与保序：** `locate` 合并相同所属块的匹配并保留全部命中行号；`read` 严格按请求顺序逐条读取，不隐式扩展或合并范围。
-- **单块预算折叠：** `read` 超出 `--max-block-lines` 时输出 `[folded]` 标记，属于正常行为（退出码仍为 `0`）。
-- **终端高亮与 Agent 静默：** 支持 `--color <auto|always|never>`（默认 `auto`）。在 Agent/管道调用（非 TTY 或设置 `NO_COLOR`）及 `--json` 模式下绝不输出 ANSI 转义码；在交互式终端中按类别高亮文件头（青色）、行号（黄色）、匹配位置（绿色）、`[folded]` 标记（洋红）与树形符号（暗灰），原文正文不着色。
+- **字节预算折叠：** `read` 超出 `--max-bytes` 或 `--max-total` 时输出 `[folded]` 标记，属于正常行为（退出码仍为 `0`）。
+- **终端高亮与 Agent 静默：** 自动根据终端环境着色（仅在 TTY 或设置 `CLICOLOR_FORCE` 且未设置 `NO_COLOR`、`TERM != dumb` 时启用）；在 Agent/管道调用及 `--json` 模式下绝不输出 ANSI 转义码；在交互式终端中按类别高亮文件头（青色）、行号（黄色）、匹配位置（绿色）、`[folded]` 标记（洋红）与树形符号（暗灰），原文正文不着色。
 - **完整性：** 所有文本行均可直接读取，包括注释、空行及语法错误行。
 - **容错与退出码：** 批量任务中的单个文件失败不阻断其他任务；诊断输出到 `stderr`（`gdcontext: <file>[:<range>]: <msg>`）。退出码：`0` 成功、`1` 部分或全部目标失败、`2` 参数或输入协议错误。
 - **无状态优先：** 零外部后台服务、零持久索引、零 LSP；解析缓存限于单次进程。

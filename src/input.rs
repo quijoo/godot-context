@@ -75,14 +75,16 @@ pub struct ReadTarget {
     pub span: Option<(usize, usize)>,
 }
 
-/// Read stdin split by NUL (`nul_delimited = true`) or newline (`nul_delimited = false`).
-/// Rejects invalid UTF-8 explicitly rather than silently lossy-converting.
-pub fn read_stdin_entries(nul_delimited: bool) -> Result<Vec<Result<String, String>>, String> {
+/// Read stdin, automatically splitting on NUL bytes if any are present,
+/// otherwise splitting on newlines. Rejects invalid UTF-8 explicitly rather
+/// than silently lossy-converting.
+pub fn read_stdin_entries() -> Result<Vec<Result<String, String>>, String> {
     let mut buf = Vec::new();
     io::stdin()
         .read_to_end(&mut buf)
         .map_err(|e| format!("failed to read stdin: {e}"))?;
 
+    let nul_delimited = buf.contains(&0);
     let mut out = Vec::new();
     if nul_delimited {
         for chunk in buf.split(|&b| b == 0) {
@@ -110,14 +112,23 @@ pub fn read_stdin_entries(nul_delimited: bool) -> Result<Vec<Result<String, Stri
 }
 
 /// Parse a `locate` target spec: `file:line`, `file:line:col`, `file:start-end`,
-/// or a JSONL record (`Range`, `Block`, or `LocatedBlock`).
-pub fn parse_locate_entry(entry: &str) -> Result<Range, String> {
+/// a JSONL record (`Range`, `Block`, or `LocatedBlock`), or a ripgrep `--json` event.
+pub fn parse_locate_entry(entry: &str) -> Result<Vec<Range>, String> {
     let trimmed = entry.trim();
     if trimmed.starts_with('{') {
         let val = parse_json(trimmed).map_err(|e| format!("invalid JSON input: {e}"))?;
-        return extract_range_from_json(&val);
+        if let Some(msg_type) = val.get("type").and_then(JsonValue::as_str)
+            && matches!(msg_type, "begin" | "match" | "context" | "end" | "summary")
+        {
+            return if msg_type == "match" {
+                extract_rg_match_ranges(&val)
+            } else {
+                Ok(Vec::new())
+            };
+        }
+        return extract_range_from_json(&val).map(|r| vec![r]);
     }
-    parse_locate_spec(trimmed)
+    parse_locate_spec(trimmed).map(|r| vec![r])
 }
 
 pub fn parse_locate_spec(spec: &str) -> Result<Range, String> {
@@ -260,47 +271,6 @@ pub fn extract_range_from_json(val: &JsonValue) -> Result<Range, String> {
         start_line,
         end_line,
     })
-}
-
-/// Parse ripgrep `--json` output stream from stdin into `Range` matches.
-pub fn parse_rg_json_stdin() -> Result<Vec<Result<Range, String>>, String> {
-    let lines = read_stdin_entries(false)?;
-    let mut results = Vec::new();
-
-    for line_res in lines {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(e) => {
-                results.push(Err(e));
-                continue;
-            }
-        };
-        let val = match parse_json(&line) {
-            Ok(v) => v,
-            Err(e) => {
-                results.push(Err(format!("invalid ripgrep JSON line: {e}")));
-                continue;
-            }
-        };
-        let Some(msg_type) = val.get("type").and_then(JsonValue::as_str) else {
-            results.push(Err("ripgrep JSON record missing 'type'".to_string()));
-            continue;
-        };
-        if msg_type != "match" {
-            continue;
-        }
-
-        match extract_rg_match_ranges(&val) {
-            Ok(ranges) => {
-                for r in ranges {
-                    results.push(Ok(r));
-                }
-            }
-            Err(e) => results.push(Err(e)),
-        }
-    }
-
-    Ok(results)
 }
 
 fn extract_rg_match_ranges(val: &JsonValue) -> Result<Vec<Range>, String> {

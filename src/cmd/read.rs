@@ -1,19 +1,15 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use crate::cmd::par_load_unique;
 use crate::input::{ReadTarget, parse_read_entry, read_stdin_entries};
 use crate::model::format_line_span;
-use crate::render::{ColorMode, FoldReason, Style};
+use crate::render::{FoldReason, Style};
 
 pub struct ReadOptions {
     pub specs: Vec<String>,
-    pub stdin: bool,
-    pub nul_delimited: bool,
-    pub max_block_lines: Option<usize>,
-    pub max_block_bytes: Option<usize>,
-    pub max_total_bytes: Option<usize>,
-    pub color: ColorMode,
+    pub max_bytes: Option<usize>,
+    pub max_total: Option<usize>,
 }
 
 struct IndexedFile {
@@ -65,26 +61,15 @@ impl IndexedFile {
 }
 
 pub fn run(opts: ReadOptions) -> i32 {
-    if opts.specs.is_empty() && !opts.stdin {
-        eprintln!("gdcontext: read requires at least one target (or --stdin)");
-        return 2;
-    }
-
     let mut had_error = false;
     let mut targets: Vec<ReadTarget> = Vec::new();
 
-    for spec in &opts.specs {
-        match parse_read_entry(spec) {
-            Ok(t) => targets.push(t),
-            Err(e) => {
-                eprintln!("gdcontext: {e}");
-                had_error = true;
-            }
+    if opts.specs.is_empty() {
+        if io::stdin().is_terminal() {
+            eprintln!("gdcontext: read requires at least one target (or piped stdin)");
+            return 2;
         }
-    }
-
-    if opts.stdin {
-        match read_stdin_entries(opts.nul_delimited) {
+        match read_stdin_entries() {
             Ok(entries) => {
                 for entry in entries {
                     match entry.and_then(|s| parse_read_entry(&s)) {
@@ -101,6 +86,16 @@ pub fn run(opts: ReadOptions) -> i32 {
                 return 2;
             }
         }
+    } else {
+        for spec in &opts.specs {
+            match parse_read_entry(spec) {
+                Ok(t) => targets.push(t),
+                Err(e) => {
+                    eprintln!("gdcontext: {e}");
+                    had_error = true;
+                }
+            }
+        }
     }
 
     if targets.is_empty() {
@@ -109,7 +104,7 @@ pub fn run(opts: ReadOptions) -> i32 {
 
     let file_map = par_load_unique(targets.iter().map(|t| t.file.as_str()), IndexedFile::load);
 
-    let style = Style::resolve(opts.color);
+    let style = Style::resolve();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut emitted_any = false;
@@ -117,7 +112,7 @@ pub fn run(opts: ReadOptions) -> i32 {
     let mut pending_buf: Vec<u8> = Vec::new();
     let mut pending_start_idx: Option<usize> = None;
     let max_summary_len = opts
-        .max_total_bytes
+        .max_total
         .map(|limit| {
             render_buf(true, |b| {
                 style.write_folded_remaining(b, targets.len(), limit)
@@ -171,11 +166,7 @@ pub fn run(opts: ReadOptions) -> i32 {
                 let raw = indexed.slice_lines(start_line, end_line);
                 let byte_count = raw.len();
 
-                let per_block_fold = if let Some(limit) = opts.max_block_lines
-                    && line_count > limit
-                {
-                    Some(FoldReason::BlockLines { limit })
-                } else if let Some(limit) = opts.max_block_bytes
+                let per_block_fold = if let Some(limit) = opts.max_bytes
                     && byte_count > limit
                 {
                     Some(FoldReason::BlockBytes {
@@ -214,7 +205,7 @@ pub fn run(opts: ReadOptions) -> i32 {
             }
         };
 
-        if let Some(limit) = opts.max_total_bytes {
+        if let Some(limit) = opts.max_total {
             let projected = emitted_bytes
                 .saturating_add(pending_buf.len())
                 .saturating_add(item_buf.len());

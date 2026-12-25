@@ -1,72 +1,34 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use crate::cmd::{par_load_unique, range_col_width};
-use crate::input::{parse_locate_entry, parse_rg_json_stdin, read_stdin_entries};
+use crate::input::{parse_locate_entry, read_stdin_entries};
 use crate::json::located_block_to_jsonl;
 use crate::model::{
     Block, BlockKind, BlockTree, LocatedBlock, Match, ParsedFile, Range, format_line_span,
 };
 use crate::parser::parse_file;
-use crate::render::{ColorMode, Style, collect_tree_rows};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocateInputMode {
-    Default,
-    Rg,
-}
+use crate::render::{Style, collect_tree_rows};
 
 pub struct LocateOptions {
     pub specs: Vec<String>,
-    pub stdin: bool,
-    pub nul_delimited: bool,
-    pub input_mode: LocateInputMode,
     pub json: bool,
-    pub color: ColorMode,
 }
 
 pub fn run(opts: LocateOptions) -> i32 {
-    if opts.specs.is_empty() && !opts.stdin && opts.input_mode == LocateInputMode::Default {
-        eprintln!("gdcontext: locate requires locations, --stdin, or --input rg");
-        return 2;
-    }
-
     let mut had_error = false;
     let mut ranges: Vec<Range> = Vec::new();
 
-    for spec in &opts.specs {
-        match parse_locate_entry(spec) {
-            Ok(r) => ranges.push(r),
-            Err(e) => {
-                eprintln!("gdcontext: {e}");
-                had_error = true;
-            }
+    if opts.specs.is_empty() {
+        if io::stdin().is_terminal() {
+            eprintln!("gdcontext: locate requires at least one location (or piped stdin)");
+            return 2;
         }
-    }
-
-    match opts.input_mode {
-        LocateInputMode::Rg => match parse_rg_json_stdin() {
-            Ok(items) => {
-                for item in items {
-                    match item {
-                        Ok(r) => ranges.push(r),
-                        Err(e) => {
-                            eprintln!("gdcontext: {e}");
-                            had_error = true;
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                eprintln!("gdcontext: {e}");
-                return 2;
-            }
-        },
-        LocateInputMode::Default if opts.stdin => match read_stdin_entries(opts.nul_delimited) {
+        match read_stdin_entries() {
             Ok(entries) => {
                 for entry in entries {
                     match entry.and_then(|s| parse_locate_entry(&s)) {
-                        Ok(r) => ranges.push(r),
+                        Ok(rs) => ranges.extend(rs),
                         Err(e) => {
                             eprintln!("gdcontext: {e}");
                             had_error = true;
@@ -78,8 +40,17 @@ pub fn run(opts: LocateOptions) -> i32 {
                 eprintln!("gdcontext: {e}");
                 return 2;
             }
-        },
-        LocateInputMode::Default => {}
+        }
+    } else {
+        for spec in &opts.specs {
+            match parse_locate_entry(spec) {
+                Ok(rs) => ranges.extend(rs),
+                Err(e) => {
+                    eprintln!("gdcontext: {e}");
+                    had_error = true;
+                }
+            }
+        }
     }
 
     if ranges.is_empty() {
@@ -97,7 +68,7 @@ pub fn run(opts: LocateOptions) -> i32 {
 
     let parsed_map = par_load_unique(file_order.iter().map(String::as_str), parse_file);
 
-    let style = Style::resolve(opts.color);
+    let style = Style::resolve();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut printed_any_file = false;

@@ -3,25 +3,18 @@
 ## Commands & Flags
 
 ### `gdcontext outline [OPTIONS] [FILE]...`
-Enumerate structural blocks (signatures and 1-based inclusive line ranges, without bodies) for one or more files.
+Enumerate structural blocks (signatures and 1-based inclusive line ranges, without bodies) for one or more files. When no `FILE` is given, automatically reads piped stdin (auto-detecting NUL vs newline delimiters).
 
 - `--json`: Output flat `Block` records as JSON Lines (no tree nesting).
-- `--stdin`: Read file paths from stdin (newline-delimited by default).
-- `-0, --null`: Split stdin paths on NUL bytes (requires `--stdin`).
-- `--color <auto|always|never>`: Highlight file headers, line ranges, and tree connectors in text mode (default `auto`: enabled only when stdout is a TTY and `NO_COLOR` is unset; never applied to `--json`).
 
 ### `gdcontext locate [OPTIONS] [LOCATION]...`
-Map file positions or ranges to their enclosing structural blocks.
+Map file positions or ranges to their enclosing structural blocks. When no `LOCATION` is given, automatically reads piped stdin.
 
-- **Accepted inputs**:
-  - Positional or `--stdin` text specs: `file:line`, `file:line:col` (column ignored for line mapping), `file:start-end`.
-  - Positional or `--stdin` JSONL records: `Range`, `Block`, or `LocatedBlock`.
-  - Ripgrep JSON stream via `--input rg`.
+- **Accepted inputs** (positional or piped stdin):
+  - Text specs: `file:line`, `file:line:col` (column ignored for line mapping), `file:start-end`.
+  - JSONL records: `Range`, `Block`, or `LocatedBlock`.
+  - Ripgrep `--json` match streams (auto-detected via top-level `"type"`; maps multi-line `-U` matches via byte offsets; rejects non-UTF-8 paths with an explicit error).
 - `--json`: Output flat `LocatedBlock` records as JSON Lines (never includes unmatched `.tscn` ancestors).
-- `--stdin`: Read locations or JSONL from stdin.
-- `-0, --null`: Split stdin entries on NUL bytes (requires `--stdin`; incompatible with `--input rg`).
-- `--input rg`: Parse `rg --json` match stream from stdin (maps multi-line `-U` matches via byte offsets; rejects non-UTF-8 paths with an explicit error).
-- `--color <auto|always|never>`: Colorize text output (default `auto`).
 - **Mapping rules**:
   - Multiple hits inside the same block merge into one `LocatedBlock` with ascending, deduplicated, overlap-merged `matches`.
   - A span crossing multiple blocks returns all covered blocks in file order; uncovered gaps fall back to `kind: "text"`.
@@ -29,16 +22,15 @@ Map file positions or ranges to their enclosing structural blocks.
   - Godot `res://...` paths are automatically resolved relative to the nearest ancestor directory containing `project.godot` and normalized to relative paths in output.
 
 ### `gdcontext read [OPTIONS] [TARGET]...`
-Batch-read verbatim raw line spans in exact request order (no implicit merging or expansion, no per-line numbers).
+Batch-read verbatim raw line spans in exact request order (no implicit merging or expansion, no per-line numbers). When no `TARGET` is given, automatically reads piped stdin.
 
-- **Accepted targets**: `file` (whole file), `file:line`, `file:start-end`, or JSONL records (`Range`, `Block`, `LocatedBlock`) via `--stdin` (or positional args). Also accepts `res://...` paths.
-- `--stdin`: Read targets or JSONL from stdin.
-- `-0, --null`: Split stdin targets on NUL bytes (requires `--stdin`).
-- `--max-block-lines <N>`: Fold any requested span whose line count exceeds `N` (`N >= 1`) into `[folded] <file>:<range> (<lines> lines, max_block_lines=<N>)` without printing its body.
-- `--max-block-bytes <N>`: Fold any requested span whose raw byte size exceeds `N` (`N >= 1`) into `[folded] <file>:<range> (<lines> lines, <bytes> bytes, max_block_bytes=<N>)`.
-- `--max-total-bytes <N>`: Strict cumulative **stdout byte cap** (`N >= 1`) covering all emitted bytes (headers, separators, raw bodies, per-block `[folded]` lines, and the final summary line). When remaining spans would exceed `N`, `read` stops and emits `[folded] <file>:<range> (<lines> lines, <bytes> bytes, max_total_bytes=<N>)` (for 1 remaining span, if it fits) or `[folded] <K> remaining spans omitted (max_total_bytes=<N>)` (reserving room for the summary; if `N` is too small for even the summary line, it is omitted so stdout never exceeds `N`).
-- `--color <auto|always|never>`: Highlight headers, line ranges, and `[folded]` tags (raw file lines are never colorized).
+- **Accepted targets**: `file` (whole file), `file:line`, `file:start-end`, or JSONL records (`Range`, `Block`, `LocatedBlock`). Also accepts `res://...` paths.
+- `--max-bytes <N>`: Fold any requested span whose raw byte size exceeds `N` (`N >= 1`) into `[folded] <file>:<range> (<lines> lines, <bytes> bytes, max_bytes=<N>)` without printing its body.
+- `--max-total <N>`: Strict cumulative **stdout byte cap** (`N >= 1`) covering all emitted bytes (headers, separators, raw bodies, per-block `[folded]` lines, and the final summary line). When remaining spans would exceed `N`, `read` stops and emits `[folded] <file>:<range> (<lines> lines, <bytes> bytes, max_total=<N>)` (for 1 remaining span, if it fits) or `[folded] <K> remaining spans omitted (max_total=<N>)` (reserving room for the summary; if `N` is too small for even the summary line, it is omitted so stdout never exceeds `N`).
 - Text output only (`--json` is intentionally unsupported).
+
+### Color Behavior
+Text mode automatically colorizes headers, line ranges, tree connectors, matches, and `[folded]` tags only when stdout is a TTY (or `CLICOLOR_FORCE` is non-empty and not `0`), `NO_COLOR` is unset, and `TERM != dumb`. Piped/agent invocations and `--json` never emit ANSI escape codes; raw file content in `read` is never colorized.
 
 ## JSONL Data Protocol
 
@@ -67,7 +59,7 @@ LocatedBlock { "block": Block, "matches": Match[] }
 ```
 
 - `"scope"` is emitted only for nested blocks (`.gd` inner-class members and `.tscn` child nodes) as an outer-to-inner array of ancestor names; top-level blocks omit `"scope"`.
-- `gdcontext read --stdin` automatically extracts `range` from `Range`, `Block` (`.range`), or `LocatedBlock` (`.block.range`), and also accepts plain-text targets on stdin.
+- `gdcontext read` automatically extracts `range` from piped `Range`, `Block` (`.range`), or `LocatedBlock` (`.block.range`), and also accepts plain-text targets on stdin.
 - `jq` field paths: use `.kind`, `.name`, `.scope`, `.range.file` on `outline --json`; use `.block.kind`, `.block.name`, `.block.scope`, `.block.range.file`, `.matches` on `locate --json`.
 
 ## Closed `kind` Enumerations & Parser Boundaries
@@ -85,27 +77,27 @@ All signature enrichment stays strictly within the single file's text (no cross-
 
 | Upstream Tool / Source | Upstream Command | Downstream `gdcontext` Command | Notes |
 |---|---|---|---|
-| `fd` | `fd -e gd -e tscn -0 . src/` | `gdcontext outline --stdin -0 [--json]` | NUL-safe for spaces in paths |
-| `find` | `find . -name '*.gd' -print0` | `gdcontext outline --stdin -0 [--json]` | POSIX alternative to `fd` |
-| `rg` (ripgrep) | `rg --json [-U] [-g ...] 'pat'` | `gdcontext locate --input rg [--json]` | Handles multi-line `-U`; do **not** add `-0` |
-| `git` | `git diff --name-only --diff-filter=ACMRT -z` | `gdcontext outline --stdin -0` | Inspect only existing changed files |
-| `jq` | `jq -c 'select(...)'` | `gdcontext read --stdin --max-block-lines 120 --max-block-bytes 16384` | Always use `-c` (compact single-line JSONL) |
-| Error logs / traces | `[res://]file:line[:col]` | `gdcontext locate [--stdin] [--json]` | Resolves `res://` via `project.godot`; column ignored |
-| `gdcontext outline --json` | `gdcontext outline --json ...` | `gdcontext read --stdin --max-block-lines 120` | Directly consumable without `jq` |
-| `gdcontext locate --json` | `gdcontext locate --json ...` | `gdcontext read --stdin --max-block-lines 120` | Directly consumable without `jq` |
+| `fd` | `fd -e gd -e tscn -0 . src/` | `gdcontext outline [--json]` | NUL-safe for spaces in paths (auto-detected) |
+| `find` | `find . -name '*.gd' -print0` | `gdcontext outline [--json]` | POSIX alternative to `fd` |
+| `rg` (ripgrep) | `rg --json [-U] [-g ...] 'pat'` | `gdcontext locate [--json]` | Auto-detects `rg --json` including multi-line `-U` |
+| `git` | `git diff --name-only --diff-filter=ACMRT -z` | `gdcontext outline` | Inspect only existing changed files |
+| `jq` | `jq -c 'select(...)'` | `gdcontext read --max-bytes 16384 --max-total 32768` | Always use `-c` (compact single-line JSONL) |
+| Error logs / traces | `[res://]file:line[:col]` | `gdcontext locate [--json]` | Resolves `res://` via `project.godot`; column ignored |
+| `gdcontext outline --json` | `gdcontext outline --json ...` | `gdcontext read --max-bytes 16384` | Directly consumable without `jq` |
+| `gdcontext locate --json` | `gdcontext locate --json ...` | `gdcontext read --max-bytes 16384` | Directly consumable without `jq` |
 
 ## Output Formats (Text Mode)
 
 - **File headers**: `=== <file> ===` (`outline`/`locate`), `=== <file>:<range> (<N> lines) ===` (`read`).
 - **Empty files**: `  (empty)` in `outline`; `=== <file> (0 lines) ===` header only in `read`.
 - **`read` body**: Raw verbatim lines without per-line numbers.
-- **`read` folded item**: `[folded] <file>:<range> (<N> lines, max_block_lines=<M>)`, `[folded] <file>:<range> (<N> lines, <B> bytes, max_block_bytes=<M>)`, or `[folded] <file>:<range> (<N> lines, <B> bytes, max_total_bytes=<M>)`.
+- **`read` folded item**: `[folded] <file>:<range> (<N> lines, <B> bytes, max_bytes=<M>)` or `[folded] <file>:<range> (<N> lines, <B> bytes, max_total=<M>)`.
 - **`.tscn` tree**: Range column left-aligned; scene nodes use `├── `, `└── `, `│   ` connectors in the signature column; unmatched ancestors in `locate` leave the range column blank and omit `[matches: ...]`.
 
 ## Exit Codes
 
 | Code | Meaning |
 |---|---|
-| `0` | Success (including normal `[folded]` items in `read` and empty `--stdin` streams across all commands). |
+| `0` | Success (including normal `[folded]` items in `read` and empty piped stdin across all commands). |
 | `1` | One or more target items failed (missing file, out-of-bounds range, malformed location/JSONL entry, non-UTF-8 path); remaining valid targets still output to `stdout`, diagnostics written to `stderr` (`gdcontext: <file>[:<range>]: <msg>`). |
 | `2` | Invalid CLI flags, missing required arguments, or stdin I/O failure. |

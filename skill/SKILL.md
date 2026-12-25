@@ -17,39 +17,39 @@ compatibility: >-
 Stateless block-level reader for Godot (`.gd`, `.tscn`, `.tres`) and plain text. Pair with `fd`, `rg`, and `jq`:
 
 - **`outline`** — structural overview (signatures, line ranges, `.tscn` scene trees, `.gd` inner-class trees, `ExtResource` paths)
-- **`locate`** — map `file:line[:col]`, `file:start-end`, JSONL, or `rg --json` hits to enclosing blocks (deduplicated)
-- **`read`** — batch-read exact verbatim spans in request order with hard line/byte folding budgets (text only, no `--json`)
+- **`locate`** — map `file:line[:col]`, `file:start-end`, JSONL, or piped `rg --json` hits to enclosing blocks (deduplicated)
+- **`read`** — batch-read exact verbatim spans in request order with hard byte-folding budgets (text only, no `--json`)
 
-Prefer `<SKILL_DIR>/scripts/gdcontext` (`scripts/gdcontext.exe` on Windows); fall back to `gdcontext` on `PATH` only if `--version` matches. All commands accept `res://...` paths inside projects containing `project.godot`.
+Prefer `<SKILL_DIR>/scripts/gdcontext` (`scripts/gdcontext.exe` on Windows); fall back to `gdcontext` on `PATH` only if `--version` matches. All commands auto-read piped stdin (auto-detecting NUL vs newline and `rg --json`) when no positional args are given, and accept `res://...` paths inside projects containing `project.godot`.
 
 ## Recipes
 
 ```bash
 # Explore a subdirectory (scope scans; avoid outlining an entire large repo)
-fd -e gd -e tscn -e tres -0 . src/ | gdcontext outline --stdin -0
+fd -e gd -e tscn -e tres -0 . src/ | gdcontext outline
 
 # Inspect git-changed files (skip deleted)
-git diff --name-only --diff-filter=ACMRT -z | gdcontext outline --stdin -0
+git diff --name-only --diff-filter=ACMRT -z | gdcontext outline
 
 # Search and locate enclosing functions / inner-class methods / scene nodes
-rg --json -g '*.gd' -g '*.tscn' 'receive_hit' src/ | gdcontext locate --input rg
+rg --json -g '*.gd' -g '*.tscn' 'receive_hit' src/ | gdcontext locate
 
 # Map Godot stack-trace / error lines directly
 gdcontext locate res://scripts/combat.gd:45:12 res://scripts/enemy.gd:88
 
 # Search -> filter -> bounded batch read
 rg --json 'Health' src/ |
-  gdcontext locate --input rg --json |
+  gdcontext locate --json |
   jq -c 'select(.block.kind == "function" or .block.kind == "inner_class" or .block.kind == "node")' |
-  gdcontext read --stdin --max-block-lines 120 --max-block-bytes 16384 --max-total-bytes 32768
+  gdcontext read --max-bytes 16384 --max-total 32768
 ```
 
 ## Rules
 
-- **Text for reading, `--json` for pipes**: Default text output is much more compact than JSONL; pass `--json` only when piping to `jq` or `read --stdin`.
-- **Skip `outline` for known symbols**: Go straight to `rg --json ... | gdcontext locate --input rg`.
-- **Bound dynamic `read` pipelines**: Always pass `--max-block-lines 120 --max-block-bytes 16384 --max-total-bytes 32768` (`--max-total-bytes` is a strict stdout cap). For huge `.tres` outlines, filter with `outline --json | jq -c 'select(.kind != "sub_resource")'`.
-- **Input flags**: `--input rg` requires `rg --json` (never plain `rg -n`) and cannot be combined with `-0`. Use `-0` only with NUL-delimited sources (`fd -0`, `find -print0`, `git ... -z`).
+- **Text for reading, `--json` for pipes**: Default text output is much more compact than JSONL; pass `--json` only when piping to `jq` or `read`.
+- **Skip `outline` for known symbols**: Go straight to `rg --json ... | gdcontext locate`.
+- **Bound dynamic `read` pipelines**: Always pass `--max-bytes 16384 --max-total 32768` (`--max-total` is a strict stdout cap). For huge `.tres` outlines, filter with `outline --json | jq -c 'select(.kind != "sub_resource")'`.
+- **Use `rg --json` for ripgrep pipes**: `locate` auto-detects `rg --json` streams (never pipe plain `rg -n` when multi-line or non-UTF-8 safety matters) and all commands auto-detect NUL-delimited stdin (`fd -0`, `find -print0`, `git ... -z`).
 - **Exit codes**: Partial failures log to `stderr` without blocking valid items (`exit 1`); folded spans and empty stdin succeed (`exit 0`); invalid CLI flags exit `2`.
 
 ## Reference

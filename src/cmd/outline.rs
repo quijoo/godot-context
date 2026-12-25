@@ -1,34 +1,30 @@
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use crate::cmd::{par_load_unique, range_col_width};
 use crate::input::{read_stdin_entries, resolve_res_path};
 use crate::json::block_to_jsonl;
 use crate::model::ParsedFile;
 use crate::parser::{outline_blocks, parse_file};
-use crate::render::{ColorMode, Style, collect_tree_rows};
+use crate::render::{Style, collect_tree_rows};
 
 pub struct OutlineOptions {
     pub files: Vec<String>,
-    pub stdin: bool,
-    pub nul_delimited: bool,
     pub json: bool,
-    pub color: ColorMode,
 }
 
 pub fn run(opts: OutlineOptions) -> i32 {
-    if opts.files.is_empty() && !opts.stdin {
-        eprintln!("gdcontext: outline requires at least one file (or --stdin)");
-        return 2;
-    }
-
     let mut targets: Vec<Result<String, String>> = opts
         .files
         .into_iter()
         .map(|f| Ok(resolve_res_path(&f)))
         .collect();
 
-    if opts.stdin {
-        match read_stdin_entries(opts.nul_delimited) {
+    if targets.is_empty() {
+        if io::stdin().is_terminal() {
+            eprintln!("gdcontext: outline requires at least one file (or piped stdin)");
+            return 2;
+        }
+        match read_stdin_entries() {
             Ok(entries) => {
                 targets.extend(entries.into_iter().map(|r| r.map(|s| resolve_res_path(&s))));
             }
@@ -45,7 +41,7 @@ pub fn run(opts: OutlineOptions) -> i32 {
 
     let parsed_map = par_load_unique(targets.iter().flatten().map(String::as_str), parse_file);
 
-    let style = Style::resolve(opts.color);
+    let style = Style::resolve();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
     let mut had_error = false;

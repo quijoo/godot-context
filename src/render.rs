@@ -11,27 +11,6 @@ const BOLD_GREEN: &str = "\x1b[1;32m";
 const BOLD_MAGENTA: &str = "\x1b[1;35m";
 const BOLD_CYAN: &str = "\x1b[1;36m";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ColorMode {
-    #[default]
-    Auto,
-    Always,
-    Never,
-}
-
-impl ColorMode {
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s {
-            "auto" => Ok(ColorMode::Auto),
-            "always" => Ok(ColorMode::Always),
-            "never" => Ok(ColorMode::Never),
-            other => Err(format!(
-                "invalid --color value '{other}' (expected auto, always, or never)"
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
     pub color: bool,
@@ -39,22 +18,18 @@ pub struct Style {
 
 #[derive(Debug, Clone, Copy)]
 pub enum FoldReason {
-    BlockLines { limit: usize },
     BlockBytes { bytes: usize, limit: usize },
     TotalBytes { bytes: usize, limit: usize },
 }
 
 impl Style {
-    pub fn resolve(mode: ColorMode) -> Self {
-        let color = match mode {
-            ColorMode::Always => true,
-            ColorMode::Never => false,
-            ColorMode::Auto => {
-                io::stdout().is_terminal()
-                    && env::var_os("NO_COLOR").is_none()
-                    && env::var_os("TERM").is_none_or(|t| t != "dumb")
-            }
-        };
+    pub fn resolve() -> Self {
+        let no_color = env::var_os("NO_COLOR").is_some();
+        let force_color = env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0");
+        let color = !no_color
+            && (force_color
+                || (io::stdout().is_terminal()
+                    && env::var_os("TERM").is_none_or(|t| t != "dumb")));
         Self { color }
     }
 
@@ -98,14 +73,11 @@ impl Style {
     ) -> io::Result<()> {
         let unit = if line_count == 1 { "line" } else { "lines" };
         let detail = match reason {
-            FoldReason::BlockLines { limit } => {
-                format!("{line_count} {unit}, max_block_lines={limit}")
-            }
             FoldReason::BlockBytes { bytes, limit } => {
-                format!("{line_count} {unit}, {bytes} bytes, max_block_bytes={limit}")
+                format!("{line_count} {unit}, {bytes} bytes, max_bytes={limit}")
             }
             FoldReason::TotalBytes { bytes, limit } => {
-                format!("{line_count} {unit}, {bytes} bytes, max_total_bytes={limit}")
+                format!("{line_count} {unit}, {bytes} bytes, max_total={limit}")
             }
         };
         if self.color {
@@ -128,12 +100,12 @@ impl Style {
         if self.color {
             writeln!(
                 out,
-                "{BOLD_MAGENTA}[folded]{RESET} {remaining} remaining {unit} omitted (max_total_bytes={limit})"
+                "{BOLD_MAGENTA}[folded]{RESET} {remaining} remaining {unit} omitted (max_total={limit})"
             )
         } else {
             writeln!(
                 out,
-                "[folded] {remaining} remaining {unit} omitted (max_total_bytes={limit})"
+                "[folded] {remaining} remaining {unit} omitted (max_total={limit})"
             )
         }
     }
