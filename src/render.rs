@@ -1,8 +1,11 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::env;
 use std::io::{self, IsTerminal, Write};
 
 use crate::model::BlockTree;
+
+pub const MAX_PREVIEW_LINE_CHARS: usize = 160;
 
 const RESET: &str = "\x1b[0m";
 const DIM: &str = "\x1b[2m";
@@ -16,10 +19,42 @@ pub struct Style {
     pub color: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum FoldReason {
-    BlockBytes { bytes: usize, limit: usize },
-    TotalBytes { bytes: usize, limit: usize },
+pub fn truncate_preview_line(text: &str, max_chars: usize) -> Cow<'_, str> {
+    if text.chars().count() <= max_chars {
+        return Cow::Borrowed(text);
+    }
+    let keep = max_chars.saturating_sub(3);
+    let cut = text
+        .char_indices()
+        .nth(keep)
+        .map_or(text.len(), |(idx, _)| idx);
+    let mut out = String::with_capacity(cut + 3);
+    out.push_str(&text[..cut]);
+    out.push_str("...");
+    Cow::Owned(out)
+}
+
+pub fn build_folded_preview(raw: &[u8], line_count: usize, max_chars: usize) -> String {
+    let text = String::from_utf8_lossy(raw);
+    let Some(first_line) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return "...".to_string();
+    };
+    let char_count = first_line.chars().count();
+    if char_count > max_chars {
+        return truncate_preview_line(first_line, max_chars).into_owned();
+    }
+    if line_count > 1 {
+        if char_count + 4 <= max_chars {
+            return format!("{first_line} ...");
+        }
+        let keep = max_chars.saturating_sub(3);
+        let cut = first_line
+            .char_indices()
+            .nth(keep)
+            .map_or(first_line.len(), |(idx, _)| idx);
+        return format!("{}...", &first_line[..cut]);
+    }
+    first_line.to_string()
 }
 
 impl Style {
@@ -63,31 +98,28 @@ impl Style {
         }
     }
 
-    pub fn write_folded_line<W: Write>(
+    pub fn write_folded_block<W: Write>(
         self,
         out: &mut W,
         file: &str,
         range_str: &str,
         line_count: usize,
-        reason: FoldReason,
+        bytes: usize,
+        preview: &str,
     ) -> io::Result<()> {
         let unit = if line_count == 1 { "line" } else { "lines" };
-        let detail = match reason {
-            FoldReason::BlockBytes { bytes, limit } => {
-                format!("{line_count} {unit}, {bytes} bytes, block_bytes={limit}")
-            }
-            FoldReason::TotalBytes { bytes, limit } => {
-                format!("{line_count} {unit}, {bytes} bytes, total_bytes={limit}")
-            }
-        };
         if self.color {
             writeln!(
                 out,
-                "{BOLD_MAGENTA}[folded]{RESET} {BOLD_CYAN}{file}:{RESET}{YELLOW}{range_str}{RESET} ({detail})"
-            )
+                "{BOLD_CYAN}=== {file}:{RESET}{YELLOW}{range_str}{RESET}{BOLD_CYAN} ({line_count} {unit}, {bytes} bytes, {RESET}{BOLD_MAGENTA}folded{RESET}{BOLD_CYAN}) ==={RESET}"
+            )?;
         } else {
-            writeln!(out, "[folded] {file}:{range_str} ({detail})")
+            writeln!(
+                out,
+                "=== {file}:{range_str} ({line_count} {unit}, {bytes} bytes, folded) ==="
+            )?;
         }
+        writeln!(out, "{preview}")
     }
 
     pub fn write_folded_remaining<W: Write>(

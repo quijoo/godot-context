@@ -369,19 +369,59 @@ fn test_locate_cross_block_and_uncovered_lines() {
     let dir = TempDir::new("locate_cross");
     dir.write("enemy.gd", SAMPLE_GD);
 
-    // Lines 5-7: line 5 is blank (uncovered -> text), line 6 is signal, line 7 is blank (uncovered -> text)
+    // 1. Mixed range (lines 5-7: line 5 blank, line 6 signal, line 7 blank) -> blank gaps ignored
     let out = dir.run(&["locate", "enemy.gd:5-7"], None);
     assert_eq!(out.status.code(), Some(0));
     let expected = "\
 === enemy.gd ===
-  5       text  [matches: 5]
-          5:
   6       signal died(killer: Node)  [matches: 6]
           6: signal died(killer: Node)
-  7       text  [matches: 7]
-          7:
 ";
     assert_eq!(stdout_str(&out), expected);
+
+    // 2. Blank-only single-line range -> single-line `blank` block (no preview line)
+    let out_blank = dir.run(&["locate", "enemy.gd:5"], None);
+    assert_eq!(out_blank.status.code(), Some(0));
+    let expected_blank = "\
+=== enemy.gd ===
+  5       blank  [matches: 5]
+";
+    assert_eq!(stdout_str(&out_blank), expected_blank);
+
+    let out_blank_json = dir.run(&["locate", "--json", "enemy.gd:5"], None);
+    assert_eq!(out_blank_json.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&out_blank_json).trim(),
+        r#"{"block":{"range":{"file":"enemy.gd","start_line":5,"end_line":5},"kind":"blank","signature":"blank"},"matches":[{"start_line":5,"end_line":5}]}"#
+    );
+
+    // 3. Multi-line blank-only range + non-blank comment gap + blank line inside function preview
+    dir.write(
+        "gaps.gd",
+        "\n   \n\n# standalone note\n\nfunc run() -> void:\n\tvar a = 1\n\n\tvar b = 2\n",
+    );
+
+    let out_multi_blank = dir.run(&["locate", "gaps.gd:1-3"], None);
+    assert_eq!(out_multi_blank.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&out_multi_blank),
+        "=== gaps.gd ===\n  1-3     blank  [matches: 1-3]\n"
+    );
+
+    // Range 1-9 covers blank lines (1-3, 5), comment (4), and func run (6-9 with blank line 8):
+    // blank gaps are dropped, comment stays as `text`, and blank line 8 is omitted from preview.
+    let out_mixed = dir.run(&["locate", "gaps.gd:1-9"], None);
+    assert_eq!(out_mixed.status.code(), Some(0));
+    let expected_mixed = "\
+=== gaps.gd ===
+  4       text  [matches: 4]
+          4: # standalone note
+  6-9     func run() -> void  [matches: 6-9]
+          6: func run() -> void:
+          7: var a = 1
+          9: var b = 2
+";
+    assert_eq!(stdout_str(&out_mixed), expected_mixed);
 }
 
 #[test]
@@ -407,7 +447,8 @@ fn test_read_span_raw_output_and_block_bytes_folding() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
 
     let expected = "\
-[folded] enemy.tscn:9-13 (5 lines, 152 bytes, block_bytes=120)
+=== enemy.tscn:9-13 (5 lines, 152 bytes, folded) ===
+[node name=\"Enemy\" type=\"CharacterBody2D\"] ...
 
 === enemy.gd:35-41 (7 lines) ===
 @rpc(\"any_peer\")
@@ -643,9 +684,9 @@ fn test_color_modes_agent_vs_tty() {
     );
     assert_eq!(out_read_color.status.code(), Some(0));
     let read_s = stdout_str(&out_read_color);
-    assert!(
-        read_s.contains("\x1b[1;35m[folded]\x1b[0m \x1b[1;36menemy.gd:\x1b[0m\x1b[33m35-41\x1b[0m")
-    );
+    assert!(read_s.contains(
+        "\x1b[1;36m=== enemy.gd:\x1b[0m\x1b[33m35-41\x1b[0m\x1b[1;36m (7 lines, 116 bytes, \x1b[0m\x1b[1;35mfolded\x1b[0m\x1b[1;36m) ===\x1b[0m\n@rpc(\"any_peer\") ...\n"
+    ));
     assert!(read_s.contains("\x1b[1;36m=== enemy.gd:\x1b[0m\x1b[33m6\x1b[0m\x1b[1;36m (1 line) ===\x1b[0m\nsignal died(killer: Node)\n"));
 
     // 4. NO_COLOR takes precedence over CLICOLOR_FORCE
@@ -763,18 +804,34 @@ position = Vector2(0, 0)
 ";
     dir.write("scene.tscn", tscn);
 
-    // Line 2 is blank (fallback), 3-4 is Player, 5 is blank (fallback), 6 is Visual
-    let out = dir.run(&["locate", "scene.tscn:2-6"], None);
+    // Line 2 is blank, 3-4 is Player, 5 is blank, 6 is Visual.
+    // Separate blank-only ranges emit `blank` in file order around tree nodes:
+    let out = dir.run(
+        &[
+            "locate",
+            "scene.tscn:2",
+            "scene.tscn:3-4",
+            "scene.tscn:5",
+            "scene.tscn:6",
+        ],
+        None,
+    );
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
     let text = stdout_str(&out);
-    let pos_2 = text.find("2       text").expect("line 2 fallback");
+    let pos_2 = text.find("2       blank").expect("line 2 blank");
     let pos_player = text.find("3-4     Player").expect("Player node");
-    let pos_5 = text.find("5       text").expect("line 5 fallback");
+    let pos_5 = text.find("5       blank").expect("line 5 blank");
     let pos_visual = text.find("6       └── Visual").expect("Visual child");
     assert!(
         pos_2 < pos_player && pos_player < pos_5 && pos_5 < pos_visual,
         "fallback lines out of file order:\n{text}"
     );
+    // Combined span 2-6 ignores blank gaps 2 and 5:
+    let out_span = dir.run(&["locate", "scene.tscn:2-6"], None);
+    assert_eq!(out_span.status.code(), Some(0));
+    let span_text = stdout_str(&out_span);
+    assert!(!span_text.contains("blank"), "unexpected blank:\n{span_text}");
+    assert!(!span_text.contains("text"), "unexpected text:\n{span_text}");
 
     // B4: overlapping/nested match ranges must merge
     dir.write(
@@ -813,10 +870,44 @@ fn test_f1_read_byte_budgets() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
     let text = stdout_str(&out);
     assert!(text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
-    assert!(text.contains("[folded] big.tres:2 (1 line, 510 bytes, block_bytes=100)"));
+    let expected_preview = format!("data = \"{}...", "x".repeat(149));
+    assert_eq!(expected_preview.chars().count(), 160);
+    assert!(
+        text.contains(&format!(
+            "=== big.tres:2 (1 line, 510 bytes, folded) ===\n{expected_preview}\n"
+        )),
+        "got:\n{text}"
+    );
     assert!(text.contains("=== big.tres:3 (1 line) ===\nshort_b = 2\n"));
 
-    // --total-bytes strictly bounds ALL stdout bytes (headers + bodies + folded summary)
+    // --total-bytes strictly bounds ALL stdout bytes (headers + bodies + folded preview/summary)
+    // When 1 span remains and the folded header + 1-line preview fits, emit it
+    let out_tot_fit = dir.run(
+        &[
+            "read",
+            "--total-bytes",
+            "260",
+            "big.tres:1",
+            "big.tres:2",
+        ],
+        None,
+    );
+    assert_eq!(out_tot_fit.status.code(), Some(0));
+    let tot_fit_text = stdout_str(&out_tot_fit);
+    assert!(
+        tot_fit_text.len() <= 260,
+        "stdout exceeded 260 bytes ({}):\n{tot_fit_text}",
+        tot_fit_text.len()
+    );
+    assert!(tot_fit_text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
+    assert!(
+        tot_fit_text.contains(&format!(
+            "=== big.tres:2 (1 line, 510 bytes, folded) ===\n{expected_preview}\n"
+        )),
+        "got:\n{tot_fit_text}"
+    );
+
+    // When 1 span remains but the preview doesn't fit, fall back to [folded] summary
     let out_tot = dir.run(
         &[
             "read",
@@ -836,7 +927,7 @@ fn test_f1_read_byte_budgets() {
     );
     assert!(tot_text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
     assert!(
-        tot_text.contains("[folded] big.tres:2 (1 line, 510 bytes, total_bytes=120)"),
+        tot_text.contains("[folded] 1 remaining span omitted (total_bytes=120)"),
         "got:\n{tot_text}"
     );
 
@@ -1155,21 +1246,41 @@ position = Vector2(300, 400)
         r#"{"block":{"range":{"file":"tutor_01.tscn","start_line":8,"end_line":9},"kind":"node","name":"TimeFruit","scope":["Tutor01","World"],"signature":"TimeFruit (instance=res://time_fruit.tscn)"},"matches":[{"start_line":9,"end_line":9}]}"#
     );
 
-    // 4. locate across blank line 7 (between Tutor01 and TimeFruit) flushes fallback before virtual `World`
+    // 4. locate across blank line 7 omits the blank gap; explicit blank-only range flushes `blank` before virtual `World`
     let loc_gap = dir.run(&["locate", "tutor_01.tscn:6-9"], None);
     assert_eq!(loc_gap.status.code(), Some(0));
     let expected_gap = "\
 === tutor_01.tscn ===
   6       Tutor01 (instance=res://base_level.tscn)  [matches: 6]
           6: [node name=\"Tutor01\" instance=ExtResource(\"1_base\")]
-  7       text  [matches: 7]
-          7:
           └── World
   8-9         └── TimeFruit (instance=res://time_fruit.tscn)  [matches: 8-9]
                   8: [node name=\"TimeFruit\" parent=\"World\" instance=ExtResource(\"2_fruit\")]
                   9: position = Vector2(100, 200)
 ";
     assert_eq!(stdout_str(&loc_gap), expected_gap);
+
+    let loc_explicit_blank = dir.run(
+        &[
+            "locate",
+            "tutor_01.tscn:6",
+            "tutor_01.tscn:7",
+            "tutor_01.tscn:8-9",
+        ],
+        None,
+    );
+    assert_eq!(loc_explicit_blank.status.code(), Some(0));
+    let expected_explicit_blank = "\
+=== tutor_01.tscn ===
+  6       Tutor01 (instance=res://base_level.tscn)  [matches: 6]
+          6: [node name=\"Tutor01\" instance=ExtResource(\"1_base\")]
+  7       blank  [matches: 7]
+          └── World
+  8-9         └── TimeFruit (instance=res://time_fruit.tscn)  [matches: 8-9]
+                  8: [node name=\"TimeFruit\" parent=\"World\" instance=ExtResource(\"2_fruit\")]
+                  9: position = Vector2(100, 200)
+";
+    assert_eq!(stdout_str(&loc_explicit_blank), expected_explicit_blank);
 
     // 5. Multi-segment virtual ancestors + mixed local/virtual parents + sibling ordering
     let deep = "\
@@ -1409,4 +1520,107 @@ fn test_outline_tres_ext_resource_threshold_and_folding() {
     assert!(big_json.contains(r#""kind":"ext_resource","name":"0_sc""#));
     assert!(big_json.contains(r#""kind":"sub_resource","name":"Atlas_1""#));
     assert!(!big_json.contains("(folded)"));
+}
+
+#[test]
+fn test_locate_and_read_preview_truncation_160_chars() {
+    let dir = TempDir::new("preview_trunc_160");
+
+    // 1. locate truncates >160-char ASCII and multi-byte UTF-8 preview lines to 160 chars with "..."
+    //    while keeping <=160-char lines untouched.
+    let exact_160 = "a".repeat(160);
+    let long_ascii = format!("tile_map_data = PackedByteArray({})", "1, ".repeat(100));
+    let long_utf8 = format!("label = \"{}\"", "汉".repeat(200));
+    let tres = format!(
+        "[gd_resource type=\"Resource\" format=3]\n\n[resource]\nexact = \"{exact_160}\"\n{long_ascii}\n{long_utf8}\nshort = 1\n"
+    );
+    dir.write("data.tres", &tres);
+
+    let out_loc = dir.run(&["locate", "data.tres:4-7"], None);
+    assert_eq!(out_loc.status.code(), Some(0), "stderr: {}", stderr_str(&out_loc));
+    let loc_text = stdout_str(&out_loc);
+    let preview_lines: Vec<&str> = loc_text
+        .lines()
+        .filter(|l| {
+            l.split_whitespace()
+                .next()
+                .is_some_and(|tok| tok.ends_with(':') && tok[..tok.len() - 1].chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
+    assert_eq!(preview_lines.len(), 4, "got:\n{loc_text}");
+
+    fn extract_body(line: &str) -> &str {
+        line.split_once(": ").unwrap().1
+    }
+    // Line 4: `exact = "` (9) + 160 + `"` (1) = 170 chars -> truncated to 160 chars
+    let p4 = extract_body(preview_lines[0]);
+    assert_eq!(p4.chars().count(), 160);
+    assert!(p4.ends_with("..."), "p4: {p4}");
+    // Line 5: long ASCII data line -> truncated to 160 chars
+    let p5 = extract_body(preview_lines[1]);
+    assert_eq!(p5.chars().count(), 160);
+    assert!(p5.starts_with("tile_map_data = PackedByteArray("));
+    assert!(p5.ends_with("..."), "p5: {p5}");
+    // Line 6: long UTF-8 line -> safely truncated to 160 chars
+    let p6 = extract_body(preview_lines[2]);
+    assert_eq!(p6.chars().count(), 160);
+    assert!(p6.starts_with("label = \"汉"));
+    assert!(p6.ends_with("..."), "p6: {p6}");
+    // Line 7: short line -> untouched
+    assert_eq!(extract_body(preview_lines[3]), "short = 1");
+
+    // 2. read folded preview edge cases:
+    //    - leading blank line skipped
+    //    - multi-line block with 158-char first line truncated to 160 chars with "..."
+    //    - all-blank block renders "..."
+    let edge_file = format!(
+        "\n\tfirst_non_empty = 1\nsecond = 2\n{}\nnext_line = 3\n\n\n\n\n\n",
+        "z".repeat(158)
+    );
+    dir.write("edge.txt", &edge_file);
+
+    let out_read = dir.run(
+        &[
+            "read",
+            "--block-bytes",
+            "4",
+            "edge.txt:1-3",
+            "edge.txt:4-5",
+            "edge.txt:6-10",
+        ],
+        None,
+    );
+    assert_eq!(out_read.status.code(), Some(0), "stderr: {}", stderr_str(&out_read));
+    let read_text = stdout_str(&out_read);
+    let expected_158_trunc = format!("{}...", "z".repeat(157));
+    assert_eq!(expected_158_trunc.chars().count(), 160);
+    assert!(
+        read_text.contains("=== edge.txt:1-3 (3 lines, 33 bytes, folded) ===\nfirst_non_empty = 1 ...\n"),
+        "got:\n{read_text}"
+    );
+    assert!(
+        read_text.contains(&format!(
+            "=== edge.txt:4-5 (2 lines, 173 bytes, folded) ===\n{expected_158_trunc}\n"
+        )),
+        "got:\n{read_text}"
+    );
+    assert!(
+        read_text.contains("=== edge.txt:6-10 (5 lines, 5 bytes, folded) ===\n...\n"),
+        "got:\n{read_text}"
+    );
+
+    // 3. outline must NOT truncate long signatures (>160 chars)
+    let long_params = (0..20)
+        .map(|i| format!("param_{i:02}: int"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let gd = format!("func very_long_sig({long_params}) -> void:\n\tpass\n");
+    dir.write("long_sig.gd", &gd);
+    let out_outline = dir.run(&["outline", "long_sig.gd"], None);
+    assert_eq!(out_outline.status.code(), Some(0));
+    let outline_text = stdout_str(&out_outline);
+    assert!(
+        outline_text.contains(&format!("func very_long_sig({long_params}) -> void")),
+        "outline should not truncate signatures, got:\n{outline_text}"
+    );
 }

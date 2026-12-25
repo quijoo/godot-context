@@ -4,7 +4,7 @@ use std::io::{self, IsTerminal, Write};
 use crate::cmd::par_load_unique;
 use crate::input::{ReadTarget, parse_read_entry, read_stdin_entries};
 use crate::model::format_line_span;
-use crate::render::{FoldReason, Style};
+use crate::render::{MAX_PREVIEW_LINE_CHARS, Style, build_folded_preview};
 
 pub struct ReadOptions {
     pub specs: Vec<String>,
@@ -166,28 +166,21 @@ pub fn run(opts: ReadOptions) -> i32 {
                 let raw = indexed.slice_lines(start_line, end_line);
                 let byte_count = raw.len();
 
-                let per_block_fold = if let Some(limit) = opts.block_bytes
-                    && byte_count > limit
-                {
-                    Some(FoldReason::BlockBytes {
-                        bytes: byte_count,
-                        limit,
-                    })
-                } else {
-                    None
-                };
+                let per_block_fold = opts.block_bytes.is_some_and(|limit| byte_count > limit);
 
                 let mut buf = Vec::new();
                 if has_prior_output {
                     buf.push(b'\n');
                 }
-                if let Some(reason) = per_block_fold {
-                    let _ = style.write_folded_line(
+                if per_block_fold {
+                    let preview = build_folded_preview(raw, line_count, MAX_PREVIEW_LINE_CHARS);
+                    let _ = style.write_folded_block(
                         &mut buf,
                         &target.file,
                         &range_str,
                         line_count,
-                        reason,
+                        byte_count,
+                        &preview,
                     );
                 } else {
                     let _ = style.write_read_header(
@@ -201,7 +194,7 @@ pub fn run(opts: ReadOptions) -> i32 {
                         buf.push(b'\n');
                     }
                 }
-                (buf, Some((range_str, line_count, byte_count)))
+                (buf, Some((range_str, line_count, byte_count, raw)))
             }
         };
 
@@ -221,18 +214,17 @@ pub fn run(opts: ReadOptions) -> i32 {
                     })
                 };
                 let fold_buf = if remaining == 1
-                    && let Some((ref range_str, line_count, byte_count)) = single_fold_info
+                    && let Some((ref range_str, line_count, byte_count, raw)) = single_fold_info
                 {
+                    let preview = build_folded_preview(raw, line_count, MAX_PREVIEW_LINE_CHARS);
                     let candidate = render_buf(emitted_any, |b| {
-                        style.write_folded_line(
+                        style.write_folded_block(
                             b,
                             &target.file,
                             range_str,
                             line_count,
-                            FoldReason::TotalBytes {
-                                bytes: byte_count,
-                                limit,
-                            },
+                            byte_count,
+                            &preview,
                         )
                     });
                     if emitted_bytes.saturating_add(candidate.len()) <= limit {

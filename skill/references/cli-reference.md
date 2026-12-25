@@ -14,15 +14,16 @@ List structural block signatures and 1-based inclusive line ranges (no bodies).
 Map positions/ranges to enclosing blocks with preview (deduplicated).
 
 - **Inputs**: `file:line[:col]` (column ignored), `file:start-end`, JSONL (`Range`/`Block`/`LocatedBlock`), or `rg --json` (including multi-line `-U` via byte offsets; rejects non-UTF-8 paths).
+- **Preview**: Text mode shows up to 10 non-blank matched lines per block, truncating each preview line to 160 chars (`...`).
 - `--json`: Emit flat `LocatedBlock` JSONL (omits unmatched `.tscn` ancestors).
-- **Mapping**: Multiple hits in one block merge with sorted, overlap-merged `matches`. Cross-block spans return all covered blocks in file order with `text` for uncovered gaps. Outside-block / unsupported files fall back to `kind: "text"` with the exact span.
+- **Mapping**: Multiple hits in one block merge with sorted, overlap-merged `matches`. Cross-block spans return all covered blocks in file order with `text` for non-blank uncovered gaps (omitting blank-only gaps). Ranges covering only blank lines outside structured blocks emit a single `kind: "blank"` block (no preview lines). Outside-block non-blank / unsupported files fall back to `kind: "text"`.
 
 ### `gdcontext read [OPTIONS] [TARGET]...`
 Batch-read verbatim raw line spans in exact request order (no merging, expansion, or line numbers). Text only (`--json` unsupported).
 
 - **Inputs**: `file` (whole file), `file:line`, `file:start-end`, or JSONL (`Range`, `Block` via `.range`, `LocatedBlock` via `.block.range`).
-- `--block-bytes <N>` (`N >= 1`): Fold any span whose raw body exceeds `N` bytes to `[folded] <file>:<range> (<L> lines, <B> bytes, block_bytes=<N>)` and continue.
-- `--total-bytes <N>` (`N >= 1`): Strict cumulative **stdout** cap (headers, separators, bodies, `[folded]` lines, summary). On overflow, stops and emits `[folded] <file>:<range> (<L> lines, <B> bytes, total_bytes=<N>)` (if 1 span remains and fits) or `[folded] <K> remaining spans omitted (total_bytes=<N>)` (omitted if `N` is too small so stdout never exceeds `N`).
+- `--block-bytes <N>` (`N >= 1`): Fold any span whose raw body exceeds `N` bytes to `=== <file>:<range> (<L> lines, <B> bytes, folded) ===` followed by a 1-line first-non-empty-line preview (max 160 chars, `...`) and continue.
+- `--total-bytes <N>` (`N >= 1`): Strict cumulative **stdout** cap (headers, separators, bodies, folded previews, summary). On overflow, stops and emits the folded header + 1-line preview (if 1 span remains and fits) or `[folded] <K> remaining spans omitted (total_bytes=<N>)` (omitted if `N` is too small so stdout never exceeds `N`).
 
 ## JSONL Schema
 

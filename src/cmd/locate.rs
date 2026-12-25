@@ -7,8 +7,8 @@ use crate::json::located_block_to_jsonl;
 use crate::model::{
     Block, BlockKind, BlockTree, LocatedBlock, Match, ParsedFile, Range, format_line_span,
 };
-use crate::parser::{parse_file, parse_file_with_lines};
-use crate::render::{Style, collect_tree_rows};
+use crate::parser::parse_file_with_lines;
+use crate::render::{MAX_PREVIEW_LINE_CHARS, Style, collect_tree_rows, truncate_preview_line};
 
 const MAX_PREVIEW_LINES_PER_BLOCK: usize = 10;
 
@@ -68,14 +68,7 @@ pub fn run(opts: LocateOptions) -> i32 {
         ranges_by_file.entry(r.file.clone()).or_default().push(r);
     }
 
-    let load_lines = !opts.json;
-    let parsed_map = par_load_unique(file_order.iter().map(String::as_str), |f| {
-        if load_lines {
-            parse_file_with_lines(f).map(|(p, lines)| (p, Some(lines)))
-        } else {
-            parse_file(f).map(|p| (p, None))
-        }
-    });
+    let parsed_map = par_load_unique(file_order.iter().map(String::as_str), parse_file_with_lines);
 
     let style = Style::resolve();
     let stdout = io::stdout();
@@ -84,7 +77,7 @@ pub fn run(opts: LocateOptions) -> i32 {
 
     for file in &file_order {
         let (parsed, lines) = match parsed_map.get(file) {
-            Some(Ok((p, l))) => (p, l.as_deref()),
+            Some(Ok((p, l))) => (p, l.as_slice()),
             Some(Err(e)) => {
                 eprintln!("gdcontext: {file}: {e}");
                 had_error = true;
@@ -93,7 +86,7 @@ pub fn run(opts: LocateOptions) -> i32 {
             None => unreachable!(),
         };
 
-        let (located_file, file_had_err) = locate_in_file(parsed, &ranges_by_file[file]);
+        let (located_file, file_had_err) = locate_in_file(parsed, lines, &ranges_by_file[file]);
         if file_had_err {
             had_error = true;
         }
@@ -122,9 +115,14 @@ pub fn run(opts: LocateOptions) -> i32 {
     if had_error { 1 } else { 0 }
 }
 
+struct FallbackHit {
+    kind: BlockKind,
+    matches: Vec<Match>,
+}
+
 struct FileLocateResult {
     structured_hits: BTreeMap<usize, Vec<Match>>,
-    fallback_hits: BTreeMap<(usize, usize), Vec<Match>>,
+    fallback_hits: BTreeMap<(usize, usize), FallbackHit>,
 }
 
 impl FileLocateResult {
@@ -143,19 +141,19 @@ impl FileLocateResult {
             .chain(
                 self.fallback_hits
                     .iter()
-                    .map(|(&(start_line, end_line), matches)| LocatedBlock {
+                    .map(|(&(start_line, end_line), fb)| LocatedBlock {
                         block: Block {
                             range: Range {
                                 file: parsed.file.clone(),
                                 start_line,
                                 end_line,
                             },
-                            kind: BlockKind::Text,
+                            kind: fb.kind,
                             name: None,
-                            signature: "text".to_string(),
+                            signature: fb.kind.as_str().to_string(),
                             scope: Vec::new(),
                         },
-                        matches: matches.clone(),
+                        matches: fb.matches.clone(),
                     }),
             )
             .collect();
@@ -164,9 +162,36 @@ impl FileLocateResult {
     }
 }
 
-fn locate_in_file(parsed: &ParsedFile, ranges: &[Range]) -> (FileLocateResult, bool) {
+fn is_blank_line(lines: &[String], line_num: usize) -> bool {
+    lines
+        .get(line_num.saturating_sub(1))
+        .is_none_or(|s| s.trim().is_empty())
+}
+
+/// Trim leading and trailing blank lines from `start..=end` (1-based inclusive).
+/// Returns `None` if every line in the span is blank.
+fn trim_blank_span(lines: &[String], start: usize, end: usize) -> Option<(usize, usize)> {
+    let mut s = start;
+    while s <= end && is_blank_line(lines, s) {
+        s += 1;
+    }
+    if s > end {
+        return None;
+    }
+    let mut e = end;
+    while e > s && is_blank_line(lines, e) {
+        e -= 1;
+    }
+    Some((s, e))
+}
+
+fn locate_in_file(
+    parsed: &ParsedFile,
+    lines: &[String],
+    ranges: &[Range],
+) -> (FileLocateResult, bool) {
     let mut structured_hits: BTreeMap<usize, Vec<Match>> = BTreeMap::new();
-    let mut fallback_hits: BTreeMap<(usize, usize), Vec<Match>> = BTreeMap::new();
+    let mut fallback_hits: BTreeMap<(usize, usize), FallbackHit> = BTreeMap::new();
     let mut had_error = false;
 
     for r in ranges {
@@ -180,6 +205,7 @@ fn locate_in_file(parsed: &ParsedFile, ranges: &[Range]) -> (FileLocateResult, b
             continue;
         }
 
+        let mut range_had_non_blank = false;
         let mut cursor = r.start_line;
         for (idx, block) in parsed.blocks.iter().enumerate() {
             if block.range.end_line < r.start_line {
@@ -191,15 +217,22 @@ fn locate_in_file(parsed: &ParsedFile, ranges: &[Range]) -> (FileLocateResult, b
 
             if cursor < block.range.start_line {
                 let gap_end = block.range.start_line - 1;
-                fallback_hits
-                    .entry((cursor, gap_end))
-                    .or_default()
-                    .push(Match {
-                        start_line: cursor,
-                        end_line: gap_end,
-                    });
+                if let Some((ts, te)) = trim_blank_span(lines, cursor, gap_end) {
+                    fallback_hits
+                        .entry((ts, te))
+                        .or_insert_with(|| FallbackHit {
+                            kind: BlockKind::Text,
+                            matches: Vec::new(),
+                        })
+                        .matches
+                        .push(Match {
+                            start_line: ts,
+                            end_line: te,
+                        });
+                }
             }
 
+            range_had_non_blank = true;
             structured_hits.entry(idx).or_default().push(Match {
                 start_line: r.start_line.max(block.range.start_line),
                 end_line: r.end_line.min(block.range.end_line),
@@ -208,12 +241,33 @@ fn locate_in_file(parsed: &ParsedFile, ranges: &[Range]) -> (FileLocateResult, b
             cursor = block.range.end_line + 1;
         }
 
-        if cursor <= r.end_line {
+        if cursor <= r.end_line
+            && let Some((ts, te)) = trim_blank_span(lines, cursor, r.end_line)
+        {
+            range_had_non_blank = true;
             fallback_hits
-                .entry((cursor, r.end_line))
-                .or_default()
+                .entry((ts, te))
+                .or_insert_with(|| FallbackHit {
+                    kind: BlockKind::Text,
+                    matches: Vec::new(),
+                })
+                .matches
                 .push(Match {
-                    start_line: cursor,
+                    start_line: ts,
+                    end_line: te,
+                });
+        }
+
+        if !range_had_non_blank {
+            fallback_hits
+                .entry((r.start_line, r.end_line))
+                .or_insert_with(|| FallbackHit {
+                    kind: BlockKind::Blank,
+                    matches: Vec::new(),
+                })
+                .matches
+                .push(Match {
+                    start_line: r.start_line,
                     end_line: r.end_line,
                 });
         }
@@ -221,7 +275,7 @@ fn locate_in_file(parsed: &ParsedFile, ranges: &[Range]) -> (FileLocateResult, b
 
     for matches in structured_hits
         .values_mut()
-        .chain(fallback_hits.values_mut())
+        .chain(fallback_hits.values_mut().map(|fb| &mut fb.matches))
     {
         normalize_matches(matches);
     }
@@ -275,18 +329,23 @@ fn write_preview_matches<W: Write>(
     width: usize,
     cont_prefix: &str,
     matches: &[Match],
-    lines: Option<&[String]>,
+    lines: &[String],
 ) -> io::Result<()> {
-    let Some(lines) = lines else {
-        return Ok(());
-    };
     let total_matched: usize = matches
         .iter()
-        .map(|m| m.end_line.saturating_sub(m.start_line) + 1)
-        .sum();
+        .flat_map(|m| m.start_line..=m.end_line)
+        .filter(|&line_num| !is_blank_line(lines, line_num))
+        .count();
     let mut emitted = 0usize;
     for m in matches {
         for line_num in m.start_line..=m.end_line {
+            let raw_text = lines
+                .get(line_num.saturating_sub(1))
+                .map(|s| s.trim())
+                .unwrap_or("");
+            if raw_text.is_empty() {
+                continue;
+            }
             if emitted >= MAX_PREVIEW_LINES_PER_BLOCK {
                 let omitted = total_matched.saturating_sub(emitted);
                 if omitted > 0 {
@@ -294,11 +353,8 @@ fn write_preview_matches<W: Write>(
                 }
                 return Ok(());
             }
-            let text = lines
-                .get(line_num.saturating_sub(1))
-                .map(|s| s.trim())
-                .unwrap_or("");
-            style.write_preview_line(out, width, cont_prefix, line_num, text)?;
+            let text = truncate_preview_line(raw_text, MAX_PREVIEW_LINE_CHARS);
+            style.write_preview_line(out, width, cont_prefix, line_num, &text)?;
             emitted += 1;
         }
     }
@@ -309,7 +365,7 @@ fn write_locate_text<W: Write>(
     out: &mut W,
     style: Style,
     parsed: &ParsedFile,
-    lines: Option<&[String]>,
+    lines: &[String],
     result: &FileLocateResult,
 ) -> io::Result<()> {
     style.write_file_header(out, &parsed.file)?;
@@ -332,7 +388,9 @@ fn write_locate_text<W: Write>(
             &lb.block.signature,
             Some(&m_str),
         )?;
-        write_preview_matches(out, style, width, "", &lb.matches, lines)?;
+        if lb.block.kind != BlockKind::Blank {
+            write_preview_matches(out, style, width, "", &lb.matches, lines)?;
+        }
     }
 
     Ok(())
@@ -342,7 +400,7 @@ fn write_locate_tree_text<W: Write>(
     out: &mut W,
     style: Style,
     parsed: &ParsedFile,
-    lines: Option<&[String]>,
+    lines: &[String],
     tree: &BlockTree,
     result: &FileLocateResult,
 ) -> io::Result<()> {
@@ -381,10 +439,19 @@ fn write_locate_tree_text<W: Write>(
             {
                 let (s, e) = fallback_list[*fb_idx];
                 let range_str = format_line_span(s, e);
-                let fb_matches = &result.fallback_hits[&(s, e)];
-                let m_str = format_matches(fb_matches);
-                style.write_block_row(out, Some(&range_str), width, "", "text", Some(&m_str))?;
-                write_preview_matches(out, style, width, "", fb_matches, lines)?;
+                let fb = &result.fallback_hits[&(s, e)];
+                let m_str = format_matches(&fb.matches);
+                style.write_block_row(
+                    out,
+                    Some(&range_str),
+                    width,
+                    "",
+                    fb.kind.as_str(),
+                    Some(&m_str),
+                )?;
+                if fb.kind != BlockKind::Blank {
+                    write_preview_matches(out, style, width, "", &fb.matches, lines)?;
+                }
                 *fb_idx += 1;
             }
             Ok(())

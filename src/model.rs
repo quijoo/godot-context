@@ -46,6 +46,7 @@ pub enum BlockKind {
     SubResource,
     // Fallback
     Text,
+    Blank,
 }
 
 impl BlockKind {
@@ -67,6 +68,7 @@ impl BlockKind {
             BlockKind::ExtResource => "ext_resource",
             BlockKind::SubResource => "sub_resource",
             BlockKind::Text => "text",
+            BlockKind::Blank => "blank",
         }
     }
 }

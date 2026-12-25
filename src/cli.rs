@@ -180,7 +180,7 @@ pub fn print_help(subcmd: Option<&str>) {
                  Read raw line spans from files (without line numbers).\n\
                  Accepts file, file:line, file:start-end, or JSONL; reads stdin when no TARGET is given.\n\n\
                  Options:\n  \
-                   --block-bytes <N>  Fold any span exceeding N raw bytes to [folded]\n  \
+                   --block-bytes <N>  Fold any span exceeding N raw bytes with a 1-line preview\n  \
                    --total-bytes <N>  Stop and fold once cumulative stdout exceeds N bytes\n  \
                    -h, --help         Show this help"
             );
