@@ -105,20 +105,22 @@ fn parse_locate(args: &[String]) -> Result<Command, String> {
 
 fn parse_read(args: &[String]) -> Result<Command, String> {
     let mut specs = Vec::new();
-    let mut max_bytes: Option<usize> = None;
-    let mut max_total: Option<usize> = None;
+    let mut block_bytes: Option<usize> = None;
+    let mut total_bytes: Option<usize> = None;
     let mut positional_only = false;
 
     let mut i = 0;
     while i < args.len() {
         if positional_only {
             specs.push(args[i].clone());
-        } else if let Some(v) = match_flag_value(args, &mut i, "--max-bytes", "a positive integer")?
+        } else if let Some(v) =
+            match_flag_value(args, &mut i, "--block-bytes", "a positive integer")?
         {
-            max_bytes = Some(parse_positive_usize("--max-bytes", v)?);
-        } else if let Some(v) = match_flag_value(args, &mut i, "--max-total", "a positive integer")?
+            block_bytes = Some(parse_positive_usize("--block-bytes", v)?);
+        } else if let Some(v) =
+            match_flag_value(args, &mut i, "--total-bytes", "a positive integer")?
         {
-            max_total = Some(parse_positive_usize("--max-total", v)?);
+            total_bytes = Some(parse_positive_usize("--total-bytes", v)?);
         } else {
             match args[i].as_str() {
                 "-h" | "--help" => return Ok(Command::Help(Some("read"))),
@@ -134,8 +136,8 @@ fn parse_read(args: &[String]) -> Result<Command, String> {
 
     Ok(Command::Read(ReadOptions {
         specs,
-        max_bytes,
-        max_total,
+        block_bytes,
+        total_bytes,
     }))
 }
 
@@ -164,7 +166,7 @@ pub fn print_help(subcmd: Option<&str>) {
         Some("locate") => {
             println!(
                 "Usage: gdcontext locate [OPTIONS] [LOCATION]...\n\n\
-                 Map file positions/ranges to enclosing structural blocks.\n\
+                 Map file positions/ranges to enclosing structural blocks with preview.\n\
                  Accepts file:line[:col], file:start-end, JSONL, or piped `rg --json`.\n\
                  Reads from stdin automatically when no LOCATION is given.\n\n\
                  Options:\n  \
@@ -178,9 +180,9 @@ pub fn print_help(subcmd: Option<&str>) {
                  Read raw line spans from files (without line numbers).\n\
                  Accepts file, file:line, file:start-end, or JSONL; reads stdin when no TARGET is given.\n\n\
                  Options:\n  \
-                   --max-bytes <N>   Fold spans exceeding N bytes to [folded]\n  \
-                   --max-total <N>   Fold spans once cumulative output exceeds N bytes\n  \
-                   -h, --help        Show this help"
+                   --block-bytes <N>  Fold any span exceeding N raw bytes to [folded]\n  \
+                   --total-bytes <N>  Stop and fold once cumulative stdout exceeds N bytes\n  \
+                   -h, --help         Show this help"
             );
         }
         _ => {
@@ -190,7 +192,7 @@ pub fn print_help(subcmd: Option<&str>) {
                    gdcontext <COMMAND> [OPTIONS]\n\n\
                  Commands:\n  \
                    outline    Enumerate structural blocks in files\n  \
-                   locate     Map file positions/ranges to enclosing blocks\n  \
+                   locate     Map file positions/ranges to enclosing blocks with preview\n  \
                    read       Batch-read raw spans (with optional byte-budget folding)\n\n\
                  Run 'gdcontext <COMMAND> --help' for details.",
                 env!("CARGO_PKG_VERSION")

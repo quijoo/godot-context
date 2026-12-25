@@ -8,8 +8,8 @@ use crate::render::{FoldReason, Style};
 
 pub struct ReadOptions {
     pub specs: Vec<String>,
-    pub max_bytes: Option<usize>,
-    pub max_total: Option<usize>,
+    pub block_bytes: Option<usize>,
+    pub total_bytes: Option<usize>,
 }
 
 struct IndexedFile {
@@ -112,7 +112,7 @@ pub fn run(opts: ReadOptions) -> i32 {
     let mut pending_buf: Vec<u8> = Vec::new();
     let mut pending_start_idx: Option<usize> = None;
     let max_summary_len = opts
-        .max_total
+        .total_bytes
         .map(|limit| {
             render_buf(true, |b| {
                 style.write_folded_remaining(b, targets.len(), limit)
@@ -166,7 +166,7 @@ pub fn run(opts: ReadOptions) -> i32 {
                 let raw = indexed.slice_lines(start_line, end_line);
                 let byte_count = raw.len();
 
-                let per_block_fold = if let Some(limit) = opts.max_bytes
+                let per_block_fold = if let Some(limit) = opts.block_bytes
                     && byte_count > limit
                 {
                     Some(FoldReason::BlockBytes {
@@ -205,7 +205,7 @@ pub fn run(opts: ReadOptions) -> i32 {
             }
         };
 
-        if let Some(limit) = opts.max_total {
+        if let Some(limit) = opts.total_bytes {
             let projected = emitted_bytes
                 .saturating_add(pending_buf.len())
                 .saturating_add(item_buf.len());

@@ -313,16 +313,21 @@ fn test_locate_gd_tscn_sparse_tree_and_json() {
     let expected_text = "\
 === enemy.gd ===
   35-41   @rpc func attack(target: Node, damage: int = 10) -> bool  [matches: 38, 40]
+          38: damage: int = 10,
+          40: target.receive_hit(damage)
           class AttackState extends State
   49-50   └── func enter() -> void  [matches: 49]
+              49: func enter() -> void:
 
 === enemy.tscn ===
           Enemy
           └── Pivot
   20-21       └── Weapon (instance=res://weapon.tscn)  [matches: 21]
+                  21: position = Vector2(8, 0)
 
 === notes.txt ===
   2       text  [matches: 2]
+          2: two
 ";
     assert_eq!(stdout_str(&out), expected_text);
 
@@ -343,10 +348,13 @@ fn test_locate_gd_tscn_sparse_tree_and_json() {
     let expected_both = "\
 === enemy.tscn ===
   9-13    Enemy (CharacterBody2D) script=res://enemy.gd  [matches: 10]
+          10: script = ExtResource(\"1_abc\")
           └── Pivot
               └── Weapon
   23-24           └── Mesh (override)  [matches: 24]
+                      24: visible = true
   26      [connection] Hitbox.body_entered -> ._on_hitbox_body_entered  [matches: 26]
+          26: [connection signal=\"body_entered\" from=\"Hitbox\" to=\".\" method=\"_on_hitbox_body_entered\"]
 ";
     assert_eq!(stdout_str(&out_both), expected_both);
 
@@ -370,14 +378,17 @@ fn test_locate_cross_block_and_uncovered_lines() {
     let expected = "\
 === enemy.gd ===
   5       text  [matches: 5]
+          5:
   6       signal died(killer: Node)  [matches: 6]
+          6: signal died(killer: Node)
   7       text  [matches: 7]
+          7:
 ";
     assert_eq!(stdout_str(&out), expected);
 }
 
 #[test]
-fn test_read_span_raw_output_and_max_bytes_folding() {
+fn test_read_span_raw_output_and_block_bytes_folding() {
     let dir = TempDir::new("read_folded");
     dir.write("enemy.gd", SAMPLE_GD);
     dir.write("enemy.tscn", SAMPLE_TSCN);
@@ -387,7 +398,7 @@ fn test_read_span_raw_output_and_max_bytes_folding() {
     let out = dir.run(
         &[
             "read",
-            "--max-bytes",
+            "--block-bytes",
             "120",
             "enemy.tscn:9-13",
             "enemy.gd:35-41",
@@ -399,7 +410,7 @@ fn test_read_span_raw_output_and_max_bytes_folding() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
 
     let expected = "\
-[folded] enemy.tscn:9-13 (5 lines, 152 bytes, max_bytes=120)
+[folded] enemy.tscn:9-13 (5 lines, 152 bytes, block_bytes=120)
 
 === enemy.gd:35-41 (7 lines) ===
 @rpc(\"any_peer\")
@@ -425,12 +436,16 @@ fn test_rejects_removed_and_unknown_flags() {
         &["read", "--json", "a.txt"][..],
         &["read", "--max-lines", "10", "a.txt"][..],
         &["read", "--max-block-lines", "10", "a.txt"][..],
+        &["read", "--max-bytes", "10", "a.txt"][..],
+        &["read", "--max-total", "10", "a.txt"][..],
         &["read", "--max-block-bytes", "10", "a.txt"][..],
         &["read", "--max-total-bytes", "10", "a.txt"][..],
         &["read", "--stdin", "a.txt"][..],
         &["outline", "--stdin", "-0"][..],
         &["outline", "--color", "always", "a.txt"][..],
         &["locate", "--input", "rg"][..],
+        &["locate", "-p", "a.txt"][..],
+        &["locate", "--preview", "a.txt"][..],
     ] {
         let out = dir.run(args, None);
         assert_eq!(out.status.code(), Some(2), "expected exit 2 for {args:?}");
@@ -465,8 +480,8 @@ fn test_full_pipeline_rg_json_to_locate_to_read() {
     );
     assert!(stdout_str(&locate_out).contains("\"name\":\"attack\""));
 
-    // Step 3: pipe directly into `gdcontext read --max-bytes 4096`
-    let read_out = dir.run(&["read", "--max-bytes", "4096"], Some(&locate_out.stdout));
+    // Step 3: pipe directly into `gdcontext read --block-bytes 4096`
+    let read_out = dir.run(&["read", "--block-bytes", "4096"], Some(&locate_out.stdout));
     assert_eq!(
         read_out.status.code(),
         Some(0),
@@ -622,7 +637,7 @@ fn test_color_modes_agent_vs_tty() {
     let out_read_color = dir.run_with_env(
         &[
             "read",
-            "--max-bytes=100",
+            "--block-bytes=100",
             "enemy.gd:35-41",
             "enemy.gd:6",
         ],
@@ -786,11 +801,11 @@ fn test_f1_read_byte_budgets() {
     let content = format!("short_a = 1\n{long_line}short_b = 2\n");
     dir.write("big.tres", &content);
 
-    // --max-bytes folds the 1-line 500+ byte block while keeping short lines
+    // --block-bytes folds the 1-line 500+ byte block while keeping short lines
     let out = dir.run(
         &[
             "read",
-            "--max-bytes",
+            "--block-bytes",
             "100",
             "big.tres:1",
             "big.tres:2",
@@ -801,14 +816,14 @@ fn test_f1_read_byte_budgets() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
     let text = stdout_str(&out);
     assert!(text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
-    assert!(text.contains("[folded] big.tres:2 (1 line, 510 bytes, max_bytes=100)"));
+    assert!(text.contains("[folded] big.tres:2 (1 line, 510 bytes, block_bytes=100)"));
     assert!(text.contains("=== big.tres:3 (1 line) ===\nshort_b = 2\n"));
 
-    // --max-total strictly bounds ALL stdout bytes (headers + bodies + folded summary)
+    // --total-bytes strictly bounds ALL stdout bytes (headers + bodies + folded summary)
     let out_tot = dir.run(
         &[
             "read",
-            "--max-total",
+            "--total-bytes",
             "120",
             "big.tres:1",
             "big.tres:2",
@@ -824,15 +839,15 @@ fn test_f1_read_byte_budgets() {
     );
     assert!(tot_text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
     assert!(
-        tot_text.contains("[folded] big.tres:2 (1 line, 510 bytes, max_total=120)"),
+        tot_text.contains("[folded] big.tres:2 (1 line, 510 bytes, total_bytes=120)"),
         "got:\n{tot_text}"
     );
 
-    // --max-total collapses multiple remaining spans into a single summary line within budget
+    // --total-bytes collapses multiple remaining spans into a single summary line within budget
     let out_many = dir.run(
         &[
             "read",
-            "--max-total",
+            "--total-bytes",
             "110",
             "big.tres:1",
             "big.tres:3",
@@ -850,7 +865,7 @@ fn test_f1_read_byte_budgets() {
     );
     assert!(many_text.contains("=== big.tres:1 (1 line) ===\nshort_a = 1\n"));
     assert!(
-        many_text.contains("[folded] 3 remaining spans omitted (max_total=110)"),
+        many_text.contains("[folded] 3 remaining spans omitted (total_bytes=110)"),
         "got:\n{many_text}"
     );
     assert_eq!(many_text.matches("[folded]").count(), 1);
@@ -859,7 +874,7 @@ fn test_f1_read_byte_budgets() {
     let out_tiny = dir.run(
         &[
             "read",
-            "--max-total",
+            "--total-bytes",
             "20",
             "big.tres:1",
             "big.tres:2",
@@ -878,9 +893,9 @@ fn test_f1_read_byte_budgets() {
     let out_folded_budget = dir.run(
         &[
             "read",
-            "--max-bytes",
+            "--block-bytes",
             "10",
-            "--max-total",
+            "--total-bytes",
             "150",
             "big.tres:2",
             "big.tres:2",
@@ -897,8 +912,8 @@ fn test_f1_read_byte_budgets() {
         fb_text.len()
     );
     assert!(
-        fb_text.contains("remaining spans omitted (max_total=150)"),
-        "expected folded lines to be bounded by max_total, got:\n{fb_text}"
+        fb_text.contains("remaining spans omitted (total_bytes=150)"),
+        "expected folded lines to be bounded by total_bytes, got:\n{fb_text}"
     );
 }
 
@@ -941,6 +956,7 @@ class Outer extends RefCounted:
           class Outer extends RefCounted
           └── class Inner
   8-9         └── func deep() -> void  [matches: 9]
+                  9: pass
 ";
     assert_eq!(stdout_str(&loc), expected_loc);
 
@@ -991,6 +1007,7 @@ class EmptyExtends:
     let expected_loc = "\
 === iter.gd ===
   3-5     class WrappingIterator extends RefCounted  [matches: 5]
+          5: extends RefCounted
 ";
     assert_eq!(stdout_str(&loc), expected_loc);
 }
@@ -1132,6 +1149,7 @@ position = Vector2(300, 400)
           Tutor01
           └── World
   8-9         └── TimeFruit (instance=res://time_fruit.tscn)  [matches: 9]
+                  9: position = Vector2(100, 200)
 ";
     assert_eq!(stdout_str(&loc), expected_loc);
 
@@ -1148,9 +1166,13 @@ position = Vector2(300, 400)
     let expected_gap = "\
 === tutor_01.tscn ===
   6       Tutor01 (instance=res://base_level.tscn)  [matches: 6]
+          6: [node name=\"Tutor01\" instance=ExtResource(\"1_base\")]
   7       text  [matches: 7]
+          7:
           └── World
   8-9         └── TimeFruit (instance=res://time_fruit.tscn)  [matches: 8-9]
+                  8: [node name=\"TimeFruit\" parent=\"World\" instance=ExtResource(\"2_fruit\")]
+                  9: position = Vector2(100, 200)
 ";
     assert_eq!(stdout_str(&loc_gap), expected_gap);
 
@@ -1198,4 +1220,59 @@ position = Vector2(300, 400)
     assert!(deep_json.contains(r#""name":"HUD","scope":["Level"]"#));
     assert!(deep_json.contains(r#""name":"Door","scope":["Level","World"]"#));
     assert!(deep_json.contains(r#""name":"Muzzle","scope":["Level","HUD","Weapon"]"#));
+}
+
+#[test]
+fn test_locate_preview() {
+    let dir = TempDir::new("locate_preview");
+
+    // 1. Flat .gd file with multiple matches in one block + single match
+    let gd = "\
+extends Node
+
+func alpha() -> void:
+\tvar x := 1
+\tvar y := 2
+\tprint(x + y)
+
+class Inner:
+\tfunc first() -> void:
+\t\treturn
+\tfunc second() -> void:
+\t\tvar z := 42
+";
+    dir.write("sample.gd", gd);
+
+    // Flat & tree (inner class) default preview
+    let out = dir.run(&["locate", "sample.gd:4", "sample.gd:6", "sample.gd:10", "sample.gd:12"], None);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
+    let expected = "\
+=== sample.gd ===
+  3-6     func alpha() -> void  [matches: 4, 6]
+          4: var x := 1
+          6: print(x + y)
+          class Inner
+  9-10    ├── func first() -> void  [matches: 10]
+          │   10: return
+  11-12   └── func second() -> void  [matches: 12]
+              12: var z := 42
+";
+    assert_eq!(stdout_str(&out), expected);
+
+    // 2. Preview caps >10 matched lines per block with omission notice
+    let mut big = String::from("extends Node\n\nfunc many() -> void:\n");
+    for i in 1..=15 {
+        big.push_str(&format!("\tvar v{i} := {i}\n"));
+    }
+    dir.write("big.gd", &big);
+    let out_big = dir.run(&["locate", "big.gd:4-18"], None);
+    assert_eq!(out_big.status.code(), Some(0));
+    let big_text = stdout_str(&out_big);
+    assert!(big_text.contains("4: var v1 := 1"), "got:\n{big_text}");
+    assert!(big_text.contains("13: var v10 := 10"), "got:\n{big_text}");
+    assert!(!big_text.contains("14: var v11 := 11"), "got:\n{big_text}");
+    assert!(
+        big_text.contains("... (+5 more matched lines)"),
+        "got:\n{big_text}"
+    );
 }

@@ -7,8 +7,10 @@ use crate::json::located_block_to_jsonl;
 use crate::model::{
     Block, BlockKind, BlockTree, LocatedBlock, Match, ParsedFile, Range, format_line_span,
 };
-use crate::parser::parse_file;
+use crate::parser::{parse_file, parse_file_with_lines};
 use crate::render::{Style, collect_tree_rows};
+
+const MAX_PREVIEW_LINES_PER_BLOCK: usize = 10;
 
 pub struct LocateOptions {
     pub specs: Vec<String>,
@@ -66,7 +68,14 @@ pub fn run(opts: LocateOptions) -> i32 {
         ranges_by_file.entry(r.file.clone()).or_default().push(r);
     }
 
-    let parsed_map = par_load_unique(file_order.iter().map(String::as_str), parse_file);
+    let load_lines = !opts.json;
+    let parsed_map = par_load_unique(file_order.iter().map(String::as_str), |f| {
+        if load_lines {
+            parse_file_with_lines(f).map(|(p, lines)| (p, Some(lines)))
+        } else {
+            parse_file(f).map(|p| (p, None))
+        }
+    });
 
     let style = Style::resolve();
     let stdout = io::stdout();
@@ -74,8 +83,8 @@ pub fn run(opts: LocateOptions) -> i32 {
     let mut printed_any_file = false;
 
     for file in &file_order {
-        let parsed = match parsed_map.get(file) {
-            Some(Ok(p)) => p,
+        let (parsed, lines) = match parsed_map.get(file) {
+            Some(Ok((p, l))) => (p, l.as_deref()),
             Some(Err(e)) => {
                 eprintln!("gdcontext: {file}: {e}");
                 had_error = true;
@@ -103,7 +112,7 @@ pub fn run(opts: LocateOptions) -> i32 {
                 return 1;
             }
             printed_any_file = true;
-            if write_locate_text(&mut out, style, parsed, &located_file).is_err() {
+            if write_locate_text(&mut out, style, parsed, lines, &located_file).is_err() {
                 return 1;
             }
         }
@@ -254,16 +263,59 @@ fn format_matches(matches: &[Match]) -> String {
         .join(", ")
 }
 
+fn tree_cont_prefix(tree_prefix: &str) -> String {
+    tree_prefix
+        .replace("├── ", "│   ")
+        .replace("└── ", "    ")
+}
+
+fn write_preview_matches<W: Write>(
+    out: &mut W,
+    style: Style,
+    width: usize,
+    cont_prefix: &str,
+    matches: &[Match],
+    lines: Option<&[String]>,
+) -> io::Result<()> {
+    let Some(lines) = lines else {
+        return Ok(());
+    };
+    let total_matched: usize = matches
+        .iter()
+        .map(|m| m.end_line.saturating_sub(m.start_line) + 1)
+        .sum();
+    let mut emitted = 0usize;
+    for m in matches {
+        for line_num in m.start_line..=m.end_line {
+            if emitted >= MAX_PREVIEW_LINES_PER_BLOCK {
+                let omitted = total_matched.saturating_sub(emitted);
+                if omitted > 0 {
+                    style.write_preview_omitted(out, width, cont_prefix, omitted)?;
+                }
+                return Ok(());
+            }
+            let text = lines
+                .get(line_num.saturating_sub(1))
+                .map(|s| s.trim())
+                .unwrap_or("");
+            style.write_preview_line(out, width, cont_prefix, line_num, text)?;
+            emitted += 1;
+        }
+    }
+    Ok(())
+}
+
 fn write_locate_text<W: Write>(
     out: &mut W,
     style: Style,
     parsed: &ParsedFile,
+    lines: Option<&[String]>,
     result: &FileLocateResult,
 ) -> io::Result<()> {
     style.write_file_header(out, &parsed.file)?;
 
     if let Some(ref tree) = parsed.tree {
-        return write_locate_tree_text(out, style, parsed, tree, result);
+        return write_locate_tree_text(out, style, parsed, lines, tree, result);
     }
 
     let items = result.to_located_blocks(parsed);
@@ -280,6 +332,7 @@ fn write_locate_text<W: Write>(
             &lb.block.signature,
             Some(&m_str),
         )?;
+        write_preview_matches(out, style, width, "", &lb.matches, lines)?;
     }
 
     Ok(())
@@ -289,6 +342,7 @@ fn write_locate_tree_text<W: Write>(
     out: &mut W,
     style: Style,
     parsed: &ParsedFile,
+    lines: Option<&[String]>,
     tree: &BlockTree,
     result: &FileLocateResult,
 ) -> io::Result<()> {
@@ -327,8 +381,10 @@ fn write_locate_tree_text<W: Write>(
             {
                 let (s, e) = fallback_list[*fb_idx];
                 let range_str = format_line_span(s, e);
-                let m_str = format_matches(&result.fallback_hits[&(s, e)]);
+                let fb_matches = &result.fallback_hits[&(s, e)];
+                let m_str = format_matches(fb_matches);
                 style.write_block_row(out, Some(&range_str), width, "", "text", Some(&m_str))?;
+                write_preview_matches(out, style, width, "", fb_matches, lines)?;
                 *fb_idx += 1;
             }
             Ok(())
@@ -354,6 +410,8 @@ fn write_locate_tree_text<W: Write>(
                     &block.signature,
                     Some(&m_str),
                 )?;
+                let cont = tree_cont_prefix(tree_prefix);
+                write_preview_matches(out, style, width, &cont, matches, lines)?;
             } else {
                 let ancestor_label = match block.kind {
                     BlockKind::InnerClass => block.signature.as_str(),

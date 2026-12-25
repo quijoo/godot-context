@@ -13,6 +13,15 @@ pub fn parse_file(file: &str) -> Result<ParsedFile, String> {
     Ok(parse_content(file, &content))
 }
 
+pub fn parse_file_with_lines(file: &str) -> Result<(ParsedFile, Vec<String>), String> {
+    let bytes = fs::read(file).map_err(|e| format!("failed to read file: {e}"))?;
+    let content = String::from_utf8_lossy(&bytes);
+    let trimmed = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    let parsed = parse_content(file, trimmed);
+    let lines = trimmed.lines().map(str::to_string).collect();
+    Ok((parsed, lines))
+}
+
 pub fn parse_content(file: &str, content: &str) -> ParsedFile {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let ext = Path::new(file)

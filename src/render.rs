@@ -74,10 +74,10 @@ impl Style {
         let unit = if line_count == 1 { "line" } else { "lines" };
         let detail = match reason {
             FoldReason::BlockBytes { bytes, limit } => {
-                format!("{line_count} {unit}, {bytes} bytes, max_bytes={limit}")
+                format!("{line_count} {unit}, {bytes} bytes, block_bytes={limit}")
             }
             FoldReason::TotalBytes { bytes, limit } => {
-                format!("{line_count} {unit}, {bytes} bytes, max_total={limit}")
+                format!("{line_count} {unit}, {bytes} bytes, total_bytes={limit}")
             }
         };
         if self.color {
@@ -100,12 +100,12 @@ impl Style {
         if self.color {
             writeln!(
                 out,
-                "{BOLD_MAGENTA}[folded]{RESET} {remaining} remaining {unit} omitted (max_total={limit})"
+                "{BOLD_MAGENTA}[folded]{RESET} {remaining} remaining {unit} omitted (total_bytes={limit})"
             )
         } else {
             writeln!(
                 out,
-                "[folded] {remaining} remaining {unit} omitted (max_total={limit})"
+                "[folded] {remaining} remaining {unit} omitted (total_bytes={limit})"
             )
         }
     }
@@ -152,6 +152,56 @@ impl Style {
             }
         }
         out.write_all(b"\n")
+    }
+
+    pub fn write_preview_line<W: Write>(
+        self,
+        out: &mut W,
+        width: usize,
+        cont_prefix: &str,
+        line_num: usize,
+        text: &str,
+    ) -> io::Result<()> {
+        write!(out, "  {:width$}  ", "")?;
+        if !cont_prefix.is_empty() {
+            if self.color {
+                write!(out, "{DIM}{cont_prefix}{RESET}")?;
+            } else {
+                out.write_all(cont_prefix.as_bytes())?;
+            }
+        }
+        if self.color {
+            write!(out, "{DIM}{line_num}:{RESET}")?;
+        } else {
+            write!(out, "{line_num}:")?;
+        }
+        if !text.is_empty() {
+            write!(out, " {text}")?;
+        }
+        out.write_all(b"\n")
+    }
+
+    pub fn write_preview_omitted<W: Write>(
+        self,
+        out: &mut W,
+        width: usize,
+        cont_prefix: &str,
+        omitted: usize,
+    ) -> io::Result<()> {
+        let unit = if omitted == 1 { "line" } else { "lines" };
+        write!(out, "  {:width$}  ", "")?;
+        if !cont_prefix.is_empty() {
+            if self.color {
+                write!(out, "{DIM}{cont_prefix}{RESET}")?;
+            } else {
+                out.write_all(cont_prefix.as_bytes())?;
+            }
+        }
+        if self.color {
+            writeln!(out, "{DIM}... (+{omitted} more matched {unit}){RESET}")
+        } else {
+            writeln!(out, "... (+{omitted} more matched {unit})")
+        }
     }
 }
 
