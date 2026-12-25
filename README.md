@@ -4,7 +4,7 @@
 
 # gdcontext
 
-**Stateless, zero-dependency block-level context reader CLI & Agent Skill for Godot.**
+**Stateless block-level context reader CLI & Agent Skill for Godot.**
 
 [![Version](https://img.shields.io/badge/version-0.6.0-478CBF?style=flat-square)](Cargo.toml)
 [![Rust](https://img.shields.io/badge/rust-2024-DEA584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -12,13 +12,23 @@
 [![Dependencies](https://img.shields.io/badge/deps-0-2EA043?style=flat-square)](Cargo.toml)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-orange?style=flat-square)](LICENSE)
 
+English | [简体中文](README.zh-CN.md)
+
 </div>
 
-Parses `.gd`, `.tscn`, `.tres`, and plain text into flat semantic blocks with `res://` resolution, `rg --json` / `jq` pipeline support, and strict byte-budget folding — no daemon, index, or LSP required.
+Parses `.gd`, `.tscn`, `.tres`, and plain text into **flat semantic blocks** with `res://` resolution, `rg --json` / `jq` pipeline support, and byte-budget folding.
+
+**Scene tree & script outline (`outline`)**
+
+![gdcontext outline demo](./assets/demo_outline.png)
+
+**Search → locate → filter → bounded read (`rg --json` + `locate` + `read`)**
+
+![gdcontext search and bounded read demo](./assets/demo_search.png)
 
 ## Install
 
-Install the prebuilt binary and Agent Skill (`linux-x86_64`, `macos-arm64`, `windows-x86_64`) into `<project>/.agents/skills/gdcontext`:
+Install the prebuilt binary and Agent Skill into `<project>/.agents/skills/gdcontext`:
 
 ```bash
 # Linux / macOS
@@ -31,8 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/i
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/quijoo/godot-context/main/scripts/install-skill.ps1))) C:\path\to\godot-project
 ```
 
-> Flags: `--version <tag>`, `--agent-dir <dir>` (default `.agents`), `--from-source`.  
-> Global CLI install from source: `cargo install --path . --offline --force`.
+> Flags: `--version <tag>`, `--agent-dir <dir>`, `--from-source`.
 
 ## Commands
 
@@ -66,8 +75,6 @@ See [CLI Reference](skill/references/cli-reference.md) for all flags and JSONL s
 | :--- | :---: | :---: | :---: |
 | **Gemini Neon (Medium)** | 561.3k → **437.2k** (**-22%**) | 29 → **22** (**-24%**) | 267s → **232s** (**-13%**) |
 | **Gemini Helium (Medium)** | 776.7k → **467.0k** (**-40%**) | 42 → **25** (**-40%**) | 235s → **161s** (**-31%**) |
-
-Overall: **-32% tokens**, **-34% turns**, **-22% time**.
 
 ## Development
 
